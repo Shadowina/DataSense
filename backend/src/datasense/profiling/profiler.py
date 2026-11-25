@@ -25,11 +25,14 @@ Duplicate-row & missing-value semantics:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import MappingProxyType
 
 import pandas as pd
 
@@ -73,6 +76,8 @@ _ABBREVIATED_BOOLEAN_VOCABULARIES: tuple[frozenset[str], ...] = (
     frozenset({"t", "f"}),
     frozenset({"y", "n"}),
 )
+_BOOLEAN_TRUE_TOKENS: frozenset[str] = frozenset({"true", "yes", "t", "y"})
+_BOOLEAN_FALSE_TOKENS: frozenset[str] = frozenset({"false", "no", "f", "n"})
 
 _STRONG_IDENTIFIER_EXACT_NAMES: frozenset[str] = frozenset(
     {
@@ -993,6 +998,181 @@ def _profile_dataframe(
         total_missing_percentage=total_missing_pct,
         columns=columns,
         warnings=warnings,
+    )
+
+
+def _profile_integrity_payload(
+    dataset_fingerprint: str,
+    profile: DatasetProfile,
+    config: ProfilerConfig,
+) -> bytes:
+    """Build a canonical byte payload binding dataset data, profile schema, and config."""
+    payload = {
+        "schema_version": "datasense.profile_integrity.v1",
+        "dataset_fingerprint": dataset_fingerprint,
+        "row_count": profile.row_count,
+        "column_count": profile.column_count,
+        "missing_value_policy": profile.missing_value_policy.model_dump(mode="json"),
+        "config": {
+            "missing_value_tokens": sorted(config.missing_value_tokens),
+            "date_parse_threshold": config.date_parse_threshold,
+            "allow_header_only": config.allow_header_only,
+        },
+        "columns": [
+            {
+                "name": col.name,
+                "inferred_type": col.inferred_type.value,
+                "non_null_count": col.non_null_count,
+                "missing_count": col.missing_count,
+                "date_format": col.date_stats.inferred_format if col.date_stats else None,
+                "date_unparsed": col.date_stats.unparsed_count if col.date_stats else None,
+            }
+            for col in profile.columns
+        ],
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+
+
+def compute_profile_integrity_hash(
+    dataset_fingerprint: str,
+    profile: DatasetProfile,
+    config: ProfilerConfig,
+) -> str:
+    """Compute a SHA-256 digest binding a DatasetProfile's schema metadata to dataset data.
+
+    Integrity note: This is an application-level consistency check that detects accidental
+    drift or mismatches between profile metadata, configuration, and normalized values
+    without re-parsing the CSV. It is not a cryptographic defense against malicious code
+    executing inside the same Python process.
+    """
+    return hashlib.sha256(
+        _profile_integrity_payload(dataset_fingerprint, profile, config)
+    ).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ProfiledDataset:
+    """Deeply immutable validated dataset snapshot paired with its DatasetProfile.
+
+    Stores normalized cell values as immutable tuples inside a MappingProxyType and stores
+    the DatasetProfile as an immutable JSON snapshot so mutating a returned `profile`
+    object (including nested models, lists, or dicts) cannot alter the analytical snapshot.
+    """
+
+    _profile_json: str
+    config: ProfilerConfig
+    encoding: str
+    source_name: str | None
+    dataset_fingerprint: str
+    profile_integrity_hash: str
+    columns: tuple[str, ...]
+    column_values: MappingProxyType[str, tuple[str | None, ...]]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.column_values, MappingProxyType):
+            raise TypeError("ProfiledDataset.column_values must be a MappingProxyType.")
+        for col_vals in self.column_values.values():
+            if not isinstance(col_vals, tuple):
+                raise TypeError("ProfiledDataset column values must be immutable tuples.")
+
+    @property
+    def profile(self) -> DatasetProfile:
+        """Return a fresh DatasetProfile deserialized from the immutable snapshot."""
+        return DatasetProfile.model_validate_json(self._profile_json)
+
+
+def _update_hash_bytes(hasher: hashlib._Hash, payload: bytes) -> None:
+    hasher.update(len(payload).to_bytes(8, "big"))
+    hasher.update(payload)
+
+
+def compute_dataset_fingerprint(
+    columns: tuple[str, ...],
+    column_values: MappingProxyType[str, tuple[str | None, ...]],
+    row_count: int,
+    config: ProfilerConfig,
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint over normalized dataset contents.
+
+    Fingerprint semantics:
+    - Uses length-prefixed framing to prevent delimiter/boundary collisions.
+    - Incorporates exact column names, row count, effective missing-value tokens,
+      date_parse_threshold, and every normalized cell (`None` vs UTF-8 string bytes).
+    - Independent of filesystem path, filename, line endings, UTF-8 BOM, generated
+      `profile_id`, and `profiled_at` timestamp.
+    """
+    hasher = hashlib.sha256()
+    _update_hash_bytes(hasher, b"datasense.dataset.v1")
+    _update_hash_bytes(hasher, str(row_count).encode("ascii"))
+    _update_hash_bytes(hasher, str(len(columns)).encode("ascii"))
+
+    # Effective profiling parameters that influence normalized values and schema inference.
+    sorted_tokens = sorted(config.missing_value_tokens)
+    _update_hash_bytes(hasher, str(len(sorted_tokens)).encode("ascii"))
+    for token in sorted_tokens:
+        _update_hash_bytes(hasher, token.encode("utf-8"))
+    _update_hash_bytes(hasher, f"{config.date_parse_threshold:.6f}".encode("ascii"))
+
+    for col_name in columns:
+        _update_hash_bytes(hasher, col_name.encode("utf-8"))
+        values = column_values[col_name]
+        for cell in values:
+            if cell is None:
+                hasher.update(b"\x00")
+            else:
+                hasher.update(b"\x01")
+                _update_hash_bytes(hasher, cell.encode("utf-8"))
+
+    return hasher.hexdigest()
+
+
+def load_and_profile_csv(
+    source: CSVSource,
+    config: ProfilerConfig | None = None,
+    *,
+    source_name: str | None = None,
+) -> ProfiledDataset:
+    """Internal single-pass helper returning an immutable dataset snapshot and its profile.
+
+    Parses the CSV once through `load_csv`, computes `DatasetProfile` via
+    `_profile_dataframe`, freezes all column values and profile metadata into an immutable
+    snapshot, and computes both `dataset_fingerprint` and `profile_integrity_hash`.
+    """
+    cfg = config or ProfilerConfig()
+    loaded = load_csv(source, config=cfg, source_name=source_name)
+    profile = _profile_dataframe(
+        loaded.dataframe,
+        config=cfg,
+        encoding=loaded.encoding,
+        source_name=loaded.source_name,
+    )
+
+    columns = tuple(str(col) for col in loaded.dataframe.columns)
+    frozen_columns: dict[str, tuple[str | None, ...]] = {}
+    for col in columns:
+        raw_vals = loaded.dataframe[col].tolist()
+        frozen_columns[col] = tuple(None if pd.isna(v) else str(v) for v in raw_vals)
+
+    column_proxy = MappingProxyType(frozen_columns)
+    fingerprint = compute_dataset_fingerprint(
+        columns=columns,
+        column_values=column_proxy,
+        row_count=profile.row_count,
+        config=cfg,
+    )
+    integrity_hash = compute_profile_integrity_hash(fingerprint, profile, cfg)
+
+    return ProfiledDataset(
+        _profile_json=profile.model_dump_json(),
+        config=cfg,
+        encoding=loaded.encoding,
+        source_name=loaded.source_name,
+        dataset_fingerprint=fingerprint,
+        profile_integrity_hash=integrity_hash,
+        columns=columns,
+        column_values=column_proxy,
     )
 
 

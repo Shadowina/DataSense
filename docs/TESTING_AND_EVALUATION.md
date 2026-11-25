@@ -11,8 +11,9 @@
 - Pydantic output validation.
 
 ### Integration tests
-- DuckDB loads only the intended dataset.
-- SQL tools return bounded structured results.
+- DuckDB loads only the intended dataset via single-pass `load_and_profile_csv` and immutable `ProfiledDataset` (verified row/NULL parity, type mappings, `VARCHAR` fallbacks, collision rejection, and integrity hash validation).
+- Trusted analytical operations (`inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`) enforce strict `FilterSpec` type compatibility, column-level `±2^53` precision safeguards, uniform JavaScript safe integer (`±(2^53 - 1)`) JSON serialization, and reproducible `datasense.query.v2` `EvidenceRecord` outputs.
+- SQL tools return bounded structured results (row truncation, column limits, serialized row byte limits, cooperative `connection.interrupt()` timeouts, and DuckDB hardening probes).
 - PostgreSQL persistence and ownership checks.
 - Upload lifecycle and deletion.
 
