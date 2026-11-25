@@ -1,0 +1,61 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment files (keep template trackable)
+.env
+.env.*
+!.env.example
+
+# Python caches and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+
+# Test, lint, and type-check caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Build and packaging artifacts
+build/
+dist/
+*.egg-info/
+*.egg
+*.whl
+.eggs/
+
+# Local uploads, private datasets, and generated user data
+uploads/
+local_storage/
+storage/
+data/uploads/
+data/private/
+*.csv
+# Keep synthetic CSV fixtures inside the test suite trackable
+!backend/tests/fixtures/*.csv
+!backend/tests/fixtures/**/*.csv
+
+# Local database files and generated artifacts
+*.db
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+*.log
+logs/
+artifacts/
+tmp/
+temp/
+
+# OS artifacts
+.DS_Store
+Thumbs.db
