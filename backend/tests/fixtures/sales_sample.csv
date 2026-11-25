@@ -1,0 +1,7 @@
+order_id,postal_code,transaction_date,region,quantity,unit_price,is_returned
+1001,01234,2025-01-05,North,2,19.50,false
+1002,02138,2025-01-12,South,5,10.00,false
+1003,03456,2025-01-18,North,1,45.25,true
+1004,04567,2025-02-02,East,4,12.75,false
+1005,05678,2025-02-14,West,3,25.00,true
+1006,06789,2025-03-01,North,5,15.50,false

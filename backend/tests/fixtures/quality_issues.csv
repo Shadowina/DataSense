@@ -1,0 +1,7 @@
+region,constant_flag,empty_notes,mixed_score,sparse_metric,comment
+North,ACTIVE,,10,100,normal text
+north,ACTIVE,,20,,=SUM(A1:A2)
+ North ,ACTIVE,,unknown,   ,ok
+North,ACTIVE,,10,100,normal text
+South,ACTIVE,,30,,
+South,ACTIVE,,40,,fine
