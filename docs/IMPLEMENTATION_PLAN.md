@@ -2,70 +2,99 @@
 
 Build in vertical slices. Do not generate the entire application in one coding-agent prompt.
 
-## Phase 0 — Repository and environment
-- Create repository and README.
+> **Roadmap governance**: The 7-phase sequence below (Phase 0 through Phase 6) is authoritative. Do not reorder phases or introduce new frameworks without explicit approval and a documented technical justification. Intentionally deferred engineering improvements are tracked in `docs/TECHNICAL_DEBT.md`.
+
+---
+
+## Phase 0 — Project foundations *(Completed)*
+- Create repository and `README.md`.
 - Add `.gitignore` and `.env.example`.
-- Create backend package and test structure.
-- Pin Python and dependency versions.
-- Add formatter/linter and Pytest.
-- Add Docker Compose for PostgreSQL only when needed.
-Exit: clean install, test command works, no secrets tracked.
+- Create backend package (`backend/src/datasense/`) and test structure (`backend/tests/`).
+- Pin Python (`3.12`) and dependency versions (`requirements.txt`, `requirements-dev.txt`).
+- Add formatter/linter (`ruff`) and `pytest` via `backend/pyproject.toml`.
+- Add Docker Compose for PostgreSQL only when needed (deferred to Phase 4).
+- **Exit**: Clean install, test/lint commands pass, no secrets tracked. *(Met)*
 
-## Phase 1 — Deterministic profiling (first coding milestone)
-- Define Pydantic schemas for profile and column profile.
-- Implement CSV loading with size/row/column limits.
-- Implement conservative type inference.
-- Calculate nulls, distinct counts, duplicates, numeric stats, categorical top values, date ranges.
-- Add warnings and stable error types.
-- Write fixture-based unit tests.
-Exit: CLI or Python test can profile a sample CSV and produce stable JSON.
+---
 
-## Phase 2 — API and persistence
-- Add FastAPI health endpoint.
-- Add upload endpoint and private local storage adapter.
-- Add dataset metadata persistence.
-- Add profile retrieval endpoint.
-- Add ownership abstraction (even if single-user auth is initially deferred).
-Exit: upload CSV through API and retrieve profile.
+## Phase 1 — Deterministic CSV profiling *(Completed, including Phase 1.1 hardening)*
+- Define strict JSON-serializable Pydantic schemas for `DatasetProfile`, `ColumnProfile`, `NumericStatistics`, `CategoricalStatistics`, `DateStatistics`, `MissingValuePolicy`, and `DataQualityWarning` with cross-field invariants.
+- Implement bounded CSV loading (`load_csv`) with file-size, row, column, encoding, blank-record, and malformed-CSV checks plus source-name sanitization.
+- Implement conservative type inference, exact Python `int` precision handling (`±2^53` / int64 safeguards), scaled float aggregation, semantic vs. raw distinct counts, conservative date/timezone handling, and conservative empty/whitespace missing-value defaults.
+- Write synthetic fixtures and deterministic unit/regression tests (`44` tests passing under `pytest`, clean `ruff` and `pip check`).
+- **Deferred technical debt**: Recorded in `docs/TECHNICAL_DEBT.md` (TD-001 through TD-006: streaming ingestion, per-column profiling memory overhead, DuckDB-backed profiling for large files, advanced identifier heuristics, delimiter/locale options, and shared profiling-to-DuckDB dataset handoff).
+- **Exit**: Standalone deterministic profiler with stable JSON output and explicit error handling, independent of FastAPI, CrewAI, LLMs, and PostgreSQL. *(Met)*
 
-## Phase 3 — Analytical tools
-- Load one dataset into controlled DuckDB context.
-- Implement schema lookup and read-only query tool.
-- Add SQL parsing/policy checks and resource limits.
-- Implement statistics/correlation tools.
-- Add tool unit/integration/security tests.
-Exit: tools produce reproducible evidence on fixtures.
+---
 
-## Phase 4 — CrewAI orchestration
-- Verify current CrewAI version and provider configuration.
-- Implement typed plan/output schemas.
-- Implement Planner, Analyst, Verifier, Reporter.
-- Implement Flow state and bounded transitions.
-- Mock LLM/tool dependencies in tests.
-Exit: natural-language question produces structured report locally.
+## Phase 2 — CrewAI and analytical tools *(Next)*
 
-## Phase 5 — UI and jobs
-- Create React + TypeScript app.
-- Build upload, dataset explorer, analysis workspace, report view.
-- Integrate API.
-- Add asynchronous job handling and status polling.
-- Add trace display.
-Exit: complete browser-based user journey.
+### Phase 2.1 — Analytical execution engine
+- Integrate DuckDB (`duckdb`) in an isolated, per-dataset in-memory execution context.
+- Implement controlled dataset registration preserving profiling semantics (missing-value policy, exact column names, identifier preservation, numerical precision safeguards, date/timezone inference, and size limits) without independent CSV re-parsing.
+- Return structured, bounded query results and deterministic analytical computations (descriptive statistics, aggregations, correlations, anomaly summaries).
+- Attach reproducible evidence metadata (evidence ID, query fingerprint, schema/row bounds, execution duration).
+- **Exit**: Validated CSV datasets load into DuckDB with profile-consistent types and produce deterministic, evidence-backed results on test fixtures.
 
-## Phase 6 — Evaluation and hardening
-- Build synthetic benchmark dataset with known answers.
-- Create question/expected-result cases.
-- Compare single-agent/tool baseline with multi-agent workflow.
-- Measure accuracy, task completion, latency, cost, tool calls, failure rate.
-- Add adversarial CSV and SQL tests.
-Exit: documented evaluation results and known limitations.
+### Phase 2.2 — SQL safety and validation
+- Integrate SQLGlot using the DuckDB dialect for AST parsing and structural validation.
+- Enforce a single-statement, read-only `SELECT` query policy over approved dataset views/tables and approved SQL functions only.
+- Enforce defense-in-depth inside DuckDB (`enable_external_access=false`, `python_enable_replacements=false`, disabled community/unsigned/auto-loaded extensions, `lock_configuration=true`) so SQL parsing is never the sole security boundary.
+- Enforce execution timeout (`con.interrupt()`), memory limit, thread limit, and result-row cap.
+- Add adversarial SQL and security tests (DDL/DML, multi-statement, `ATTACH`/`COPY`, `read_csv`/`read_parquet`, extension loading, path traversal, unauthorized identifiers).
+- **Exit**: 100% pass rate on the SQL policy and adversarial security test suite.
 
-## Phase 7 — Release
-- Dockerise services.
-- Add CI checks.
-- Deploy demo with private storage and managed DB.
-- Add architecture diagrams, screenshots, demo video, setup guide.
-Exit: reproducible local run and public demo without exposed secrets.
+### Phase 2.3 — CrewAI and Gemini integration
+- Verify CrewAI and Gemini provider compatibility with the existing Python 3.12 environment and pinned dependencies using current official documentation.
+- Configure Gemini credentials securely via environment variables (never hardcoded or committed).
+- Define typed Pydantic schemas for structured agent outputs.
+- Establish a minimal, bounded CrewAI experiment with strict iteration/runtime budgets and mocked unit tests.
+- **Exit**: Minimal CrewAI + Gemini call runs reproducibly with validated structured output locally and under deterministic offline tests.
 
-## First task only
-Start with Phase 0 and Phase 1. Do not implement CrewAI yet. The first proof is a deterministic, well-tested profiler.
+### Phase 2.4 — Agent analytical tools
+- Wrap approved deterministic analytical functions and validated read-only SQL execution as narrow, least-privilege CrewAI tools.
+- Define strict Pydantic tool input and output contracts.
+- Enforce SQL validation, execution restrictions, and tool-call budgets inside every tool boundary.
+- Preserve structured evidence records and reproducibility metadata for every tool invocation.
+- Test a bounded end-to-end analytical investigation against synthetic fixtures.
+- **Exit**: Agent invokes approved tools to answer a bounded question with reproducible, verified evidence.
+
+---
+
+## Phase 3 — Multi-agent investigation workflow
+- Implement typed CrewAI Flow state and lifecycle transitions (`RECEIVED -> ... -> COMPLETED` and terminal failure states per `docs/ARCHITECTURE.md`).
+- Implement Investigation Planner, Data Analyst, Verification Analyst, and Report Generator roles per `docs/AGENT_DESIGN.md`.
+- Add deterministic plan validation (columns and operations checked against dataset profile before execution).
+- Enforce bounded retry/rework loops, tool-call budgets, wall-clock timeouts, and graceful failure on provider errors or malformed outputs.
+- Persist/return ordered, redacted execution traces and evidence-linked reports.
+- Mock LLM and tool dependencies in automated Flow tests.
+- **Exit**: Natural-language question over a synthetic CSV produces a verified, evidence-linked structured report and execution trace locally.
+
+---
+
+## Phase 4 — FastAPI, PostgreSQL, React and application integration
+- Add Docker Compose for local PostgreSQL (and Redis when asynchronous background jobs are introduced).
+- Implement FastAPI service with `/api/v1` dataset upload, profiling, analysis, trace, deletion, and health endpoints per `docs/API_SPEC.md`.
+- Implement private local storage adapter (outside public web root) and ownership abstraction.
+- Implement PostgreSQL persistence and Alembic migrations per `docs/DATABASE_SCHEMA.md`.
+- Build React + TypeScript frontend: CSV upload, dataset explorer/profile view, analysis workspace, report/chart viewer, and execution trace display.
+- Add asynchronous job handling and status polling once the synchronous vertical slice works.
+- **Exit**: Complete browser-based user journey from CSV upload to verified report and trace backed by PostgreSQL.
+
+---
+
+## Phase 5 — Evaluation and reliability
+- Build a deterministic synthetic retail benchmark dataset (10,000 rows, fixed seed, controlled missing values, duplicates, and injected anomalies) per `docs/TESTING_AND_EVALUATION.md`.
+- Create benchmark question/expected-answer cases with metric-specific tolerances.
+- Compare baselines (deterministic tools + single LLM vs. multi-agent CrewAI workflow vs. deterministic pipeline).
+- Measure numerical correctness, task completion, evidence support, plan validity, SQL safety, latency, cost, and reliability.
+- Expand adversarial CSV, prompt-injection, and SQL security test suites.
+- **Exit**: Documented evaluation results, model/dataset versions, and known limitations.
+
+---
+
+## Phase 6 — Deployment and portfolio presentation
+- Dockerise backend and frontend services and add CI checks (lint, format, tests).
+- Deploy demo with private object storage, managed PostgreSQL, and environment/secret-manager credentials.
+- Add architecture diagrams, screenshots, demo video, and reproducible local setup guide.
+- **Exit**: Reproducible local run and public portfolio demo without exposed secrets.
