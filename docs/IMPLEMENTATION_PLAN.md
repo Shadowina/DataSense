@@ -27,20 +27,23 @@ Build in vertical slices. Do not generate the entire application in one coding-a
 
 ---
 
-## Phase 2 — CrewAI and analytical tools *(Next)*
+## Phase 2 — CrewAI and analytical tools *(In Progress — Next: Phase 2.2)*
 
-### Phase 2.1 — Analytical execution engine
-- Integrate DuckDB (`duckdb`) in an isolated, per-dataset in-memory execution context.
-- Implement controlled dataset registration preserving profiling semantics (missing-value policy, exact column names, identifier preservation, numerical precision safeguards, date/timezone inference, and size limits) without independent CSV re-parsing.
-- Return structured, bounded query results and deterministic analytical computations (descriptive statistics, aggregations, correlations, anomaly summaries).
-- Attach reproducible evidence metadata (evidence ID, query fingerprint, schema/row bounds, execution duration).
-- **Exit**: Validated CSV datasets load into DuckDB with profile-consistent types and produce deterministic, evidence-backed results on test fixtures.
+### Phase 2.1 — Analytical execution engine *(Completed, including audit remediation)*
+- Integrated DuckDB (`duckdb==2.0.1`) in an isolated, per-dataset in-memory `AnalyticalSession` (`backend/src/datasense/analytics/`).
+- Added internal single-pass `load_and_profile_csv` returning a deeply immutable `ProfiledDataset` snapshot (`dataset_fingerprint` + `profile_integrity_hash`), preserving backward compatibility of `profile_csv` and resolving `TD-006`.
+- Implemented controlled typed DuckDB materialization (`materializer.py`) without calling DuckDB `read_csv`: explicit SQL types (`BIGINT`, `HUGEINT`, `DOUBLE`, `BOOLEAN`, `DATE`, `TIMESTAMP`, `TIMESTAMPTZ`, `VARCHAR`), explicit `VARCHAR` fallbacks for partial dates, sub-microsecond timestamps, and `> 128`-bit integers, case-insensitive column-name collision rejection, and pre/post-insert row and `NULL` parity verification.
+- Applied and verified engine-level security and resource controls before data insertion (`enable_external_access=false`, `python_enable_replacements=false`, extension loading/installation disabled, `memory_limit`, `threads`, `max_temp_directory_size`, `lock_configuration=true`), plus cooperative `connection.interrupt()` timeouts and result row, column, and serialized-row byte limits.
+- Implemented trusted deterministic operations (`inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`) with strict `FilterSpec` column-type validation, case-insensitive output-alias collision rejection, and conservative column-level `±2^53` precision safeguards.
+- Implemented strict JSON-safe `EvidenceRecord`, `QueryResult`, `TypedParameter`, and `datasense.query.v2` fingerprinting, with uniform column-level `exact_int_string` serialization outside JavaScript's safe integer range `±(2^53 - 1)`.
+- **Verification**: `77` passing tests (`pytest -v`), clean `ruff check .`, clean `ruff format --check .`, and clean `pip check`.
+- **Exit**: Validated CSV datasets load into DuckDB with profile-consistent types and produce deterministic, evidence-backed results on test fixtures. *(Met)*
 
-### Phase 2.2 — SQL safety and validation
+### Phase 2.2 — SQL safety and validation *(Next)*
 - Integrate SQLGlot using the DuckDB dialect for AST parsing and structural validation.
 - Enforce a single-statement, read-only `SELECT` query policy over approved dataset views/tables and approved SQL functions only.
-- Enforce defense-in-depth inside DuckDB (`enable_external_access=false`, `python_enable_replacements=false`, disabled community/unsigned/auto-loaded extensions, `lock_configuration=true`) so SQL parsing is never the sole security boundary.
-- Enforce execution timeout (`con.interrupt()`), memory limit, thread limit, and result-row cap.
+- Combine SQLGlot AST checks with the engine-level DuckDB controls established in Phase 2.1 so SQL parsing is never the sole security boundary.
+- Revisit result-memory controls (`TD-007`: incremental byte-budget accounting during fetch) before exposing LLM-generated SQL.
 - Add adversarial SQL and security tests (DDL/DML, multi-statement, `ATTACH`/`COPY`, `read_csv`/`read_parquet`, extension loading, path traversal, unauthorized identifiers).
 - **Exit**: 100% pass rate on the SQL policy and adversarial security test suite.
 

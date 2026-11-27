@@ -4,26 +4,27 @@ This document is the living technical debt register for DataSense. It records in
 
 ## Classification Rules
 
-To keep prioritization disciplined, this register distinguishes three categories:
+To keep prioritization disciplined, this register distinguishes four categories:
 
-1. **Genuine Technical Debt (tracked below)**: Known engineering shortcuts or scalability/maintainability limitations that are intentionally deferred to keep early vertical slices small, testable, and aligned with the roadmap.
-2. **Known Bugs**: Incorrect behavior, silent data corruption, security boundary flaws, or unhandled failures. Bugs are **not** deferred as technical debt; they are fixed before committing a milestone (as done in Phase 1.1). *Currently open: none.*
-3. **Intentional MVP Scope Limitations**: Features explicitly excluded from the first release by `docs/PROJECT_SPEC.md` and `README.md` (for example: Excel/PDF ingestion, multi-file joins, predictive model training, scheduled reports, arbitrary Python execution, multi-tenant enterprise administration). These are product scope decisions, not technical debt.
+1. **Genuine Technical Debt (tracked under Active Technical Debt Entries)**: Known engineering shortcuts or scalability/maintainability limitations that are intentionally deferred to keep early vertical slices small, testable, and aligned with the roadmap.
+2. **Known Bugs**: Incorrect behavior, silent data corruption, security boundary flaws, or unhandled failures. Bugs are **not** deferred as technical debt; they are fixed before committing a milestone (as done in Phase 1.1 and Phase 2.1 audit remediation). *Currently open: none.*
+3. **Documented Engine & MVP Policy Limitations (tracked separately below)**: Deliberate conservative policies or inherent embedded-engine boundaries (not bugs or shortcuts) that must be respected by downstream phases and user documentation.
+4. **Intentional MVP Scope Limitations**: Features explicitly excluded from the first release by `docs/PROJECT_SPEC.md` and `README.md` (for example: Excel/PDF ingestion, multi-file joins, predictive model training, scheduled reports, arbitrary Python execution, multi-tenant enterprise administration). These are product scope decisions, not technical debt.
 
 ---
 
 ## Active Technical Debt Entries
 
-### TD-001 — Full-buffer multi-representation CSV ingestion
+### TD-001 — Full-buffer multi-representation CSV ingestion and in-memory batch insertion
 
-- **Description**: `load_csv` currently materializes multiple full copies of the input payload in memory during validation and DataFrame creation.
-- **Current implementation and limitation**: In `backend/src/datasense/profiling/loader.py`, `_read_source` reads `raw_bytes` and decodes the full `text` string; `load_csv` wraps `text` in `io.StringIO`, collects all parsed cells into `rows: list[list[str]]`, and then constructs a Pandas `DataFrame` before deleting `text` and `rows`. Although bounded by `max_file_size_bytes` (default 10 MiB) and `max_rows` (default 100,000), peak memory significantly exceeds raw file size because Python `str` objects in `rows` coexist with `text` and the resulting `DataFrame`.
-- **Reason for deferral**: The current two-stage design kept Phase 1/1.1 validation simple, strict, and 100% deterministic (supporting unclosed-quote detection, strict `csv.reader`, and exact line-number errors without complex stream state).
-- **Potential impact**: Elevated peak RAM usage when approaching or raising the 10 MiB / 100,000-row ceiling, especially under concurrent uploads in Phase 4.
+- **Description**: `load_csv` materializes multiple full copies of the input payload in memory during validation and DataFrame creation, and Phase 2.1 DuckDB registration inserts rows in memory via batched Python tuples.
+- **Current implementation and limitation**: In `backend/src/datasense/profiling/loader.py`, `_read_source` reads `raw_bytes` and decodes the full `text` string; `load_csv` wraps `text` in `io.StringIO`, collects parsed cells into `rows: list[list[str]]`, and constructs a Pandas `DataFrame` before releasing `text` and `rows`. In `backend/src/datasense/analytics/materializer.py`, `materialize_dataset_into_duckdb` converts columns into Python lists and inserts batches of 5,000 tuples via `executemany`. Although bounded by `max_file_size_bytes` (default 10 MiB) and `max_rows` (default 100,000), peak RAM significantly exceeds raw CSV size.
+- **Reason for deferral**: The current design kept Phase 1.1 validation and Phase 2.1 PyArrow-free exact typed materialization simple, strict, and 100% deterministic.
+- **Potential impact**: Elevated peak RAM usage and ingestion latency when approaching or raising the 10 MiB / 100,000-row ceiling, especially under concurrent uploads in Phase 4.
 - **Priority**: Medium
-- **Proposed improvement**: Stream bytes through a bounded byte-counting binary wrapper and `io.TextIOWrapper` directly into `csv.reader` (eliminating simultaneous `raw_bytes` and `text` buffers), and build column arrays directly rather than materializing an intermediate `list[list[str]]`.
+- **Proposed improvement**: Stream bytes through a bounded byte-counting binary wrapper and `io.TextIOWrapper` directly into `csv.reader`, and evaluate columnar/bulk DuckDB loading once streaming ingestion is introduced.
 - **Target milestone or conditions for revisiting**: Phase 4 (when multi-request API ingestion is introduced) or earlier if `max_file_size_bytes` / `max_rows` limits are raised above MVP defaults.
-- **Status**: Open (Deferred from Phase 1.1)
+- **Status**: Open (Deferred from Phase 1.1; updated in Phase 2.1)
 
 ---
 
@@ -42,14 +43,14 @@ To keep prioritization disciplined, this register distinguishes three categories
 
 ### TD-003 — Pandas-only profiling scalability (DuckDB-backed profiling for larger datasets)
 
-- **Description**: Profiling is currently implemented solely on an in-memory Pandas `DataFrame`, independent of DuckDB.
-- **Current implementation and limitation**: `profile_csv` loads the entire validated CSV into Pandas (`StringDtype`) and computes all statistics in Python/Pandas. This scales cleanly for MVP single-CSV sizes (≤ 10 MiB / ≤ 100,000 rows) but would not scale to hundreds of megabytes or millions of rows.
-- **Reason for deferral**: Phase 1 intentionally kept the profiler self-contained and free of DuckDB dependencies so deterministic profiling could be built and tested first.
+- **Description**: Profiling remains implemented solely on an in-memory Pandas `DataFrame`, even though DuckDB (`duckdb==2.0.1`) is now integrated for Phase 2.1 analytics.
+- **Current implementation and limitation**: `profile_csv` and `load_and_profile_csv` load the validated CSV into Pandas (`StringDtype`) and compute all profile statistics in Python/Pandas. This scales cleanly for MVP single-CSV sizes (≤ 10 MiB / ≤ 100,000 rows) but would not scale to hundreds of megabytes or millions of rows.
+- **Reason for deferral**: Keeping Phase 1 profiling independent of DuckDB preserved clean module boundaries and guaranteed exact Phase 1.1 numerical precision contracts during Phase 2.1.
 - **Potential impact**: Cannot support larger-than-RAM or multi-hundred-MB CSVs without revisiting the profiling backend.
 - **Priority**: Low
-- **Proposed improvement**: Evaluate migrating heavy aggregations (quantiles, distinct counts, duplicate counts) to DuckDB once the controlled DuckDB engine is established, while preserving Phase 1.1's exact numerical precision and conservative inference contracts.
+- **Proposed improvement**: Evaluate offloading heavy profiling aggregations to DuckDB if dataset limits grow beyond MVP ceilings, while preserving Phase 1.1's exact precision and conservative inference guarantees.
 - **Target milestone or conditions for revisiting**: Post-MVP or Phase 5 if larger dataset limits are required.
-- **Status**: Open (Deferred from Phase 1.1)
+- **Status**: Open (Deferred from Phase 1.1; updated in Phase 2.1)
 
 ---
 
@@ -79,13 +80,36 @@ To keep prioritization disciplined, this register distinguishes three categories
 
 ---
 
+### TD-007 — Result-memory consumption before serialized byte-limit enforcement
+
+- **Description**: `AnalyticalSession._execute_trusted_sql` fetches up to `max_result_rows + 1` rows and builds the full `serialized_rows` list in Python memory before checking `max_serialized_result_bytes`.
+- **Current implementation and limitation**: In `backend/src/datasense/analytics/session.py`, `cursor.fetchmany(effective_max_rows + 1)` materializes all candidate rows into Python objects before JSON serialization and byte-length checking (`max_serialized_result_bytes` also currently measures the `QueryResult.rows` JSON payload only, not the full `EvidenceRecord`). A query returning wide text cells or constructed string concatenations (e.g., `REPEAT(...)` in LLM-generated SQL) could allocate excessive Python RAM before rejection.
+- **Reason for deferral**: Phase 2.1 only executes trusted application-generated aggregations and summaries over CSVs already bounded to 10 MiB; streaming byte checks were deferred to avoid premature complexity before Phase 2.2 SQL policy design.
+- **Potential impact**: Memory spikes or OOM risk once LLM-generated `SELECT` queries are permitted in Phase 2.2/2.4.
+- **Priority**: High
+- **Proposed improvement**: Replace eager `fetchmany` with incremental row fetching (`fetchone` or small batches) that enforces a running serialized byte budget and per-cell size guard before accumulating rows in memory, paired with Phase 2.2 SQLGlot function allowlisting (blocking string-amplification functions such as `REPEAT`).
+- **Target milestone or conditions for revisiting**: Phase 2.2 (SQL safety and validation, before exposing LLM-generated SQL).
+- **Status**: Open (Added in Phase 2.1)
+
+---
+
+## Resolved Technical Debt
+
 ### TD-006 — Shared validated-dataset handoff between profiling and DuckDB analytics
 
-- **Description**: `profile_csv` currently loads, validates, normalizes, and profiles a CSV in one call and discards the `LoadedCSV` DataFrame afterward, while `_profile_dataframe` is internal.
-- **Current implementation and limitation**: Calling `profile_csv` followed by a separate analytical loader would require reading and parsing the CSV twice unless a shared controlled ingestion/registration layer bridges `LoadedCSV` + `DatasetProfile` to DuckDB.
-- **Reason for deferral**: Phase 1.1 intentionally kept the public profiling API minimal (`profile_csv`, `load_csv`) and avoided premature abstractions before designing the DuckDB analytical engine.
-- **Potential impact**: Without a shared handoff in Phase 2.1, DuckDB could either duplicate CSV parsing work or diverge from the profiler's missing-value policy, identifier preservation, date parsing, and precision rules.
-- **Priority**: Medium–High (address during Phase 2.1 design)
-- **Proposed improvement**: Introduce a controlled analytical dataset preparation/registration boundary in Phase 2.1 that consumes `LoadedCSV` and `DatasetProfile` (from a single validated ingestion pass) to materialize a consistently typed DuckDB table.
-- **Target milestone or conditions for revisiting**: Phase 2.1 (Analytical execution engine).
-- **Status**: Open (Planned for Phase 2.1)
+- **Description**: `profile_csv` previously discarded `LoadedCSV` after profiling, requiring a second CSV parse for analytical registration.
+- **Resolution (Phase 2.1)**: Introduced internal single-pass `load_and_profile_csv` returning a deeply immutable `ProfiledDataset` snapshot (`_profile_json`, `MappingProxyType` of value tuples, `dataset_fingerprint`, and `profile_integrity_hash`), consumed directly by `AnalyticalSession` and validated in `validate_prepared_dataset` without re-parsing CSVs or changing `profile_csv`.
+- **Status**: Resolved (Phase 2.1)
+
+---
+
+## Documented Engine & MVP Policy Limitations (Not Technical Debt)
+
+The following constraints are intentional MVP policies or inherent embedded-engine properties rather than deferred shortcuts:
+
+- **Cooperative query cancellation and process-memory bounds**: DuckDB's `connection.interrupt()` is cooperative (not a hard OS execution deadline), and DuckDB's `memory_limit` caps DuckDB's internal buffer manager rather than total Python process RAM.
+- **Incomplete sandbox prior to Phase 2.2**: DuckDB engine-level controls (`enable_external_access=false`, `python_enable_replacements=false`, disabled extensions, `lock_configuration=true`) and internal `_execute_trusted_sql` do not constitute a complete sandbox for untrusted SQL; SQLGlot AST policy validation is required in Phase 2.2.
+- **Application-level prepared-dataset integrity**: `ProfiledDataset`'s defensive snapshot and `profile_integrity_hash` protect against accidental mutation or metadata drift across module boundaries, not against arbitrary malicious Python code executing inside the same process.
+- **Conservative column-level large-integer statistical policy**: Integer columns containing any registered value outside IEEE-754 float64 exact integer precision (`±2^53`) restrict float-cast DuckDB operations (`AVG`, `MEDIAN`, `STDDEV_SAMP`, `QUANTILE_CONT`, `CORR`) at the column level to prevent silent precision loss or false zero variance—even if a filtered subset happens to fall within `±2^53`. Implementing an arbitrary-precision statistical engine is intentionally out of MVP scope.
+- **Extreme floating-point aggregation limitations**: DuckDB's `AVG` and `STDDEV_SAMP` on extreme finite `DOUBLE` values (e.g., `1e308`) may overflow internally to non-finite values; these are explicitly omitted as `None` with a warning rather than fabricating values.
+- **Timestamp precision fallbacks**: DuckDB `TIMESTAMP`/`TIMESTAMPTZ` and Python `datetime` operate at microsecond precision; timestamps containing non-zero nanosecond digits fall back explicitly to `VARCHAR` with `fallback_applied=True` to avoid silent truncation.
