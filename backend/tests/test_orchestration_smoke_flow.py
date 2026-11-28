@@ -1619,3 +1619,234 @@ print("INVALID_STATE_AND_ATOMIC_REPLACEMENT_OK")
     )
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "INVALID_STATE_AND_ATOMIC_REPLACEMENT_OK" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# 6. Phase 2.3.5 end-to-end chain: real Flow -> real Crew -> real factory ->
+#    real native GeminiCompletion -> mocked external google.genai.Client only
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_flow_end_to_end_real_crew_factory_and_native_gemini_with_mock_sdk(
+    tmp_path: Path,
+) -> None:
+    """Exercise the entire Phase 2.3 orchestration chain, mocking only google.genai.Client."""
+    storage_dir = tmp_path / "full_chain_storage"
+    script = (
+        _NETWORK_GUARD_SNIPPET
+        + f"""
+import json, os, traceback
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from datasense.llm import LLMConfig, LLMProviderError, initialize_crewai_runtime
+from datasense.orchestration import (
+    DatasetAssessment,
+    DatasetAssessmentFlowState,
+    DatasetDescription,
+    FlowExecutionStatus,
+    OrchestrationProviderError,
+    run_dataset_assessment_flow,
+)
+from datasense.orchestration import smoke_flow as sf
+
+secret = {DUMMY_SECRET!r}
+cfg = LLMConfig(
+    provider="gemini",
+    model="gemini-3.5-flash-lite",
+    api_key=secret,
+    temperature=0.1,
+    max_output_tokens=512,
+    timeout_seconds=15.0,
+)
+desc = DatasetDescription(
+    dataset_name="synthetic_retail_e2e",
+    row_count=120,
+    columns=["order_date", "region", "product_category", "revenue"],
+)
+
+# Initialize runtime before importing google.genai to install the external SDK mock.
+rt_state = initialize_crewai_runtime(storage_dir={str(storage_dir)!r})
+assert rt_state.version_check_disabled is True
+assert os.environ["CREWAI_DISABLE_VERSION_CHECK"] == "true"
+
+import google.genai as google_genai
+from crewai.events import crewai_event_bus
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
+
+valid_payload = {{
+    "dataset_type": "Synthetic retail transaction metadata",
+    "summary": (
+        "Metadata describes 120 rows with order_date, region, product_category, and revenue; "
+        "actual rows were not inspected."
+    ),
+    "suggested_analyses": [
+        "Aggregate total revenue by region once actual rows are loaded.",
+        "Inspect order_date temporal coverage once data values are available.",
+    ],
+    "limitations": [
+        "Only metadata was supplied; no rows, missingness, or statistics were observed."
+    ],
+}}
+success_resp = genai_types.GenerateContentResponse(
+    candidates=[
+        genai_types.Candidate(
+            content=genai_types.Content(
+                role="model",
+                parts=[genai_types.Part.from_text(text=json.dumps(valid_payload))],
+            ),
+            finish_reason=genai_types.FinishReason.STOP,
+        )
+    ],
+    usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=18, candidates_token_count=32, total_token_count=50
+    ),
+)
+
+client_init_kwargs: list[dict[str, Any]] = []
+sdk_calls: list[dict[str, Any]] = []
+next_outcome: list[Any] = [success_resp]
+
+
+def _fake_genai_client(**kwargs: Any) -> Any:
+    client_init_kwargs.append(kwargs)
+    mock_client = MagicMock()
+
+    def _generate_content(**call_kwargs: Any) -> Any:
+        sdk_calls.append(call_kwargs)
+        outcome = next_outcome[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    mock_client.models.generate_content.side_effect = _generate_content
+    return mock_client
+
+
+# Observe real Flow instances without replacing Flow, Crew, factory, or GeminiCompletion.
+orig_create = sf._create_smoke_flow
+observed_flows: list[Any] = []
+
+
+def _observe_flow(*args: Any, **kwargs: Any) -> Any:
+    fl = orig_create(*args, **kwargs)
+    observed_flows.append(fl)
+    return fl
+
+
+with (
+    patch.object(google_genai, "Client", side_effect=_fake_genai_client),
+    patch.object(sf, "_create_smoke_flow", side_effect=_observe_flow),
+):
+    # 1. End-to-end success path through real Flow -> Crew -> factory -> native GeminiCompletion.
+    result = run_dataset_assessment_flow(desc, llm_config=cfg, storage_dir={str(storage_dir)!r})
+
+    assert isinstance(result, DatasetAssessmentFlowState)
+    assert result.status is FlowExecutionStatus.COMPLETED
+    assert result.failure is None
+    assert isinstance(result.assessment, DatasetAssessment)
+    assert result.assessment.dataset_type == valid_payload["dataset_type"]
+    assert len(result.assessment.suggested_analyses) == 2
+    assert len(result.assessment.limitations) == 1
+
+    assert len(observed_flows) == 1
+    ok_flow = observed_flows[0]
+    assert ok_flow.flow_id == result.id == ok_flow.state.id
+    assert ok_flow._executed_steps == [
+        "start_assessment",
+        "execute_assessment",
+        "finalize_assessment",
+    ]
+    assert ok_flow.memory is None
+    assert ok_flow.tracing is False
+    assert ok_flow.persistence is None
+    assert ok_flow.checkpoint is None
+
+    # Verify native Gemini client & generation configuration forwarded by build_crewai_llm().
+    assert len(client_init_kwargs) == 1
+    c_kw = client_init_kwargs[0]
+    assert c_kw.get("api_key") == secret
+    http_opts = c_kw.get("http_options")
+    assert http_opts is not None
+    assert http_opts.timeout == 15000
+    assert http_opts.retry_options is not None
+    assert http_opts.retry_options.attempts == 1
+
+    assert len(sdk_calls) == 1
+    gen_kw = sdk_calls[0]
+    assert gen_kw["model"] == "gemini-3.5-flash-lite"
+    gen_cfg = gen_kw["config"]
+    assert gen_cfg.temperature == 0.1
+    assert gen_cfg.max_output_tokens == 512
+    assert gen_cfg.response_mime_type == "application/json"
+    assert gen_cfg.response_json_schema is not None
+
+    # 2. Representative provider failure (503 ServerError) through the same full chain.
+    next_outcome[0] = genai_errors.ServerError(
+        503,
+        {{
+            "error": {{
+                "code": 503,
+                "message": f"backend unavailable {{secret}}",
+                "status": "UNAVAILABLE",
+            }}
+        }},
+    )
+    try:
+        run_dataset_assessment_flow(desc, llm_config=cfg, storage_dir={str(storage_dir)!r})
+    except OrchestrationProviderError as exc:
+        assert type(exc) is OrchestrationProviderError
+        assert isinstance(exc, LLMProviderError)
+        assert exc.details == {{"reason": "provider_api_error", "http_status": 503}}
+        assert exc.__cause__ is None
+        assert exc.__context__ is None
+
+        assert len(observed_flows) == 2
+        fail_flow = observed_flows[1]
+        assert fail_flow.flow_id == fail_flow.state.id
+        assert fail_flow.flow_id != ok_flow.flow_id
+        assert fail_flow.state.status is FlowExecutionStatus.FAILED
+        assert fail_flow.state.assessment is None
+        assert fail_flow.state.failure is not None
+        assert fail_flow.state.failure.error_code == "ORCHESTRATION_PROVIDER_ERROR"
+        assert fail_flow.state.failure.http_status == 503
+        # No downstream execution after failure.
+        assert fail_flow._executed_steps == ["start_assessment", "execute_assessment"]
+        assert len(sdk_calls) == 2  # Exactly 1 additional SDK call for the 503 failure
+
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        serialized_state = fail_flow.state.model_dump_json()
+        assert secret not in str(exc)
+        assert secret not in repr(exc)
+        assert secret not in json.dumps(exc.details)
+        assert secret not in tb
+        assert secret not in serialized_state
+    else:
+        raise AssertionError("Expected OrchestrationProviderError on 503 ServerError")
+
+# Verify controlled storage: no Flow persistence, no checkpoints, no PyPI version cache.
+storage_path = Path({str(storage_dir)!r})
+assert not (storage_path / "flow_states.db").exists()
+assert not (storage_path / ".checkpoints").exists()
+local_appdata = Path(os.environ["LOCALAPPDATA"])
+assert not list(local_appdata.rglob("version_cache.json"))
+
+crewai_event_bus.flush(timeout=10.0)
+crewai_event_bus.shutdown(wait=True)
+assert net_attempts == []
+print("FULL_CHAIN_FLOW_CREW_FACTORY_GEMINI_OK")
+"""
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "FULL_CHAIN_FLOW_CREW_FACTORY_GEMINI_OK" in proc.stdout

@@ -24,6 +24,13 @@ Excel/PDF ingestion, multi-file joins, predictive model training, scheduled repo
 
 See `docs/` for the implementation specification.
 
+## Current milestone status (Phase 2.3 closure)
+
+- **Completed foundations:** Phase 0 (foundations), Phase 1 / 1.1 (deterministic CSV profiling), Phase 2.1 (isolated DuckDB analytical engine), Phase 2.2 (SQLGlot AST allowlist SQL validation and controlled execution), and **Phase 2.3** (CrewAI `1.15.45` + native `google-genai==1.65.0` integration, runtime privacy/storage initialization, minimal smoke Crew, and real CrewAI Flow with structured state — technically complete, pending developer review/commit/merge).
+- **Next milestone:** **Phase 2.4** — narrow, least-privilege CrewAI analytical tools wrapping the deterministic DuckDB operations and validated read-only SQL pipeline.
+- **Free-tier-first development policy:** All automated tests run offline by default (`356` passing offline tests, `1` intentionally skipped opt-in live test). Live Gemini calls require explicit developer opt-in (`DATASENSE_RUN_LIVE_LLM_TESTS=true`), bounded output tokens, and synthetic non-sensitive inputs only.
+- **Important scope note:** Passing offline tests and the developer-reported Phase 2.3.3 live smoke test (`gemini-3.5-flash-lite`) confirms minimal structured-output connectivity and Flow/Crew foundations only—it does **not** establish production readiness, analytical accuracy, or public multi-tenant deployment security (`TD-008` process-level isolation remains mandatory in Phase 4).
+
 ## Backend dependency management and rollback
 
 > **Verified platform scope:** Backend lockfiles (`backend/requirements.txt` and `backend/requirements-dev.txt`) are verified on **Windows (`win_amd64`) with Python 3.12.10 and `pip==26.3`**. Linux and macOS deployment lockfiles have **not** yet been verified.
