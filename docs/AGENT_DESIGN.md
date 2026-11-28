@@ -13,8 +13,8 @@ Restrictions: cannot execute SQL; cannot invent columns; must request clarificat
 
 ### 2. Data Analyst
 Goal: execute the validated plan using approved analytical tools and return evidence.
-Tools: schema lookup, read-only SQL, descriptive statistics, correlation, anomaly summary.
-Restrictions: no arbitrary Python, no filesystem/network tools, no writes, no unrestricted SQL. Tool outputs are authoritative for computed values.
+Tools: narrow `BaseTool` wrappers over `inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`, and `execute_validated_sql` (detailed contracts and dual-channel evidence handling specified in `docs/ANALYTICAL_TOOL_DESIGN.md`; implementation scheduled for Phases `2.4.2`–`2.4.5`).
+Restrictions: no arbitrary Python, no filesystem/network tools, no writes, no unrestricted SQL, no direct `AnalyticalSession` or credential exposure (`PrivateAttr` injection only; tools never create, replace, or close the application-owned session), and native function calling required (no silent ReAct fallback). Tool outputs are authoritative for computed values and returned to the LLM as bounded untrusted-data JSON envelopes while full `EvidenceRecord` defensive snapshots remain in bounded application-owned context.
 
 ### 3. Verification Analyst
 Goal: check whether each proposed finding is supported by returned tool evidence.
