@@ -2,7 +2,12 @@
 
 Why this module exists:
 - CrewAI reads `CREWAI_DISABLE_TELEMETRY`, `CREWAI_TRACING_ENABLED`, `OTEL_SDK_DISABLED`,
-  and `CREWAI_STORAGE_DIR` when `crewai` is first imported and initialized.
+  `CREWAI_DISABLE_VERSION_CHECK`, and `CREWAI_STORAGE_DIR` when `crewai` is first imported
+  and initialized.
+- CrewAI's `ConsoleFormatter.handle_flow_started()` (invoked when a `Flow` emits
+  `FlowStartedEvent`) otherwise calls `crewai_core.version.get_latest_version_from_pypi()`
+  against `https://pypi.org/pypi/crewai/json` and writes `version_cache.json` under the user
+  cache directory; setting `CREWAI_DISABLE_VERSION_CHECK=true` disables that outbound check.
 - CrewAI also invokes `dotenv.load_dotenv()` at import time (`crewai/llm.py:90` and
   `crewai/project/crew_base.py:130`), which would otherwise walk parent directories and inject
   unrelated `.env` variables into `os.environ`. Setting `PYTHON_DOTENV_DISABLED=1` before the
@@ -41,10 +46,13 @@ CREWAI_PRIVACY_ENV_DEFAULTS: dict[str, str] = {
     "CREWAI_TRACING_ENABLED": "false",
     "OTEL_SDK_DISABLED": "true",
     "PYTHON_DOTENV_DISABLED": "1",
+    "CREWAI_DISABLE_VERSION_CHECK": "true",
 }
 
 # Accepted truthy values per python-dotenv 1.2.4 `_load_dotenv_disabled()`.
 _PYTHON_DOTENV_DISABLED_TRUTHY = frozenset({"1", "true", "t", "yes", "y"})
+# Accepted truthy values per CrewAI `ConsoleFormatter._show_version_update_message_if_needed()`.
+_VERSION_CHECK_DISABLED_TRUTHY = frozenset({"1", "true"})
 
 DEFAULT_CREWAI_STORAGE_DIRNAME = ".crewai_storage"
 
@@ -62,6 +70,7 @@ class CrewAIRuntimeState(BaseModel):
     tracing_enabled: bool
     otel_sdk_disabled: bool
     dotenv_autoload_disabled: bool
+    version_check_disabled: bool
     storage_dir: str
 
 
@@ -75,6 +84,8 @@ def _env_value_matches_privacy_requirement(key: str, raw_value: str | None) -> b
     normalized = raw_value.strip().lower()
     if key == "PYTHON_DOTENV_DISABLED":
         return normalized in _PYTHON_DOTENV_DISABLED_TRUTHY
+    if key == "CREWAI_DISABLE_VERSION_CHECK":
+        return normalized in _VERSION_CHECK_DISABLED_TRUTHY
     return normalized == CREWAI_PRIVACY_ENV_DEFAULTS[key]
 
 
@@ -271,10 +282,21 @@ def initialize_crewai_runtime(
 
         state = CrewAIRuntimeState(
             initialized=True,
-            telemetry_disabled=True,
-            tracing_enabled=False,
-            otel_sdk_disabled=True,
-            dotenv_autoload_disabled=True,
+            telemetry_disabled=_env_value_matches_privacy_requirement(
+                "CREWAI_DISABLE_TELEMETRY", env.get("CREWAI_DISABLE_TELEMETRY")
+            ),
+            tracing_enabled=not _env_value_matches_privacy_requirement(
+                "CREWAI_TRACING_ENABLED", env.get("CREWAI_TRACING_ENABLED")
+            ),
+            otel_sdk_disabled=_env_value_matches_privacy_requirement(
+                "OTEL_SDK_DISABLED", env.get("OTEL_SDK_DISABLED")
+            ),
+            dotenv_autoload_disabled=_env_value_matches_privacy_requirement(
+                "PYTHON_DOTENV_DISABLED", env.get("PYTHON_DOTENV_DISABLED")
+            ),
+            version_check_disabled=_env_value_matches_privacy_requirement(
+                "CREWAI_DISABLE_VERSION_CHECK", env.get("CREWAI_DISABLE_VERSION_CHECK")
+            ),
             storage_dir=str(resolved_dir),
         )
         if use_global_cache:

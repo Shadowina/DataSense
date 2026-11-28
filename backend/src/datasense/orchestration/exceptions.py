@@ -57,6 +57,13 @@ class OrchestrationExecutionError(OrchestrationError):
         super().__init__(message, code=code, details=details)
 
 
+class OrchestrationStateError(OrchestrationExecutionError):
+    """Raised when workflow state initialization, transition, or terminal invariants fail."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, code="ORCHESTRATION_STATE_ERROR", details=details)
+
+
 class OrchestrationProviderError(OrchestrationExecutionError, LLMProviderError):
     """Raised when the underlying LLM provider returns an execution error."""
 

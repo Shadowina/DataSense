@@ -1,4 +1,4 @@
-"""Minimal CrewAI orchestration integration smoke package (Phase 2.3.3).
+"""Minimal CrewAI orchestration integration smoke package (Phase 2.3.3 / 2.3.4).
 
 Importing `datasense.orchestration` does NOT import CrewAI, read credentials, touch the
 filesystem, or initiate provider requests.
@@ -12,6 +12,7 @@ from datasense.orchestration.exceptions import (
     OrchestrationOutputError,
     OrchestrationProviderError,
     OrchestrationRateLimitError,
+    OrchestrationStateError,
     OrchestrationTimeoutError,
 )
 from datasense.orchestration.models import (
@@ -19,6 +20,11 @@ from datasense.orchestration.models import (
     MAX_COLUMNS,
     MAX_DATASET_NAME_LENGTH,
     MAX_DATASET_TYPE_LENGTH,
+    MAX_FAILURE_CODE_LENGTH,
+    MAX_FAILURE_MESSAGE_LENGTH,
+    MAX_FAILURE_REASON_LENGTH,
+    MAX_FAILURE_TYPE_LENGTH,
+    MAX_FLOW_ID_LENGTH,
     MAX_LIMITATION_LENGTH,
     MAX_LIMITATIONS,
     MAX_ROW_COUNT,
@@ -29,7 +35,10 @@ from datasense.orchestration.models import (
     MIN_LIMITATIONS,
     MIN_SUGGESTED_ANALYSES,
     DatasetAssessment,
+    DatasetAssessmentFlowState,
     DatasetDescription,
+    FlowExecutionStatus,
+    FlowFailureInfo,
 )
 from datasense.orchestration.smoke_crew import (
     AGENT_BACKSTORY,
@@ -37,6 +46,7 @@ from datasense.orchestration.smoke_crew import (
     AGENT_ROLE,
     run_dataset_assessment,
 )
+from datasense.orchestration.smoke_flow import run_dataset_assessment_flow
 
 __all__ = [
     "AGENT_BACKSTORY",
@@ -46,6 +56,11 @@ __all__ = [
     "MAX_COLUMN_NAME_LENGTH",
     "MAX_DATASET_NAME_LENGTH",
     "MAX_DATASET_TYPE_LENGTH",
+    "MAX_FAILURE_CODE_LENGTH",
+    "MAX_FAILURE_MESSAGE_LENGTH",
+    "MAX_FAILURE_REASON_LENGTH",
+    "MAX_FAILURE_TYPE_LENGTH",
+    "MAX_FLOW_ID_LENGTH",
     "MAX_LIMITATIONS",
     "MAX_LIMITATION_LENGTH",
     "MAX_ROW_COUNT",
@@ -56,7 +71,10 @@ __all__ = [
     "MIN_LIMITATIONS",
     "MIN_SUGGESTED_ANALYSES",
     "DatasetAssessment",
+    "DatasetAssessmentFlowState",
     "DatasetDescription",
+    "FlowExecutionStatus",
+    "FlowFailureInfo",
     "OrchestrationAuthenticationError",
     "OrchestrationError",
     "OrchestrationExecutionError",
@@ -64,6 +82,8 @@ __all__ = [
     "OrchestrationOutputError",
     "OrchestrationProviderError",
     "OrchestrationRateLimitError",
+    "OrchestrationStateError",
     "OrchestrationTimeoutError",
     "run_dataset_assessment",
+    "run_dataset_assessment_flow",
 ]

@@ -119,6 +119,19 @@ To keep prioritization disciplined, this register distinguishes four categories:
 
 ---
 
+### TD-010 — Reliance on private CrewAI `Flow` runtime attributes (`Flow._state` and `_skip_auto_memory`)
+
+- **Description**: The Phase 2.3.4 `DatasetAssessmentSmokeFlow` (`backend/src/datasense/orchestration/smoke_flow.py`) relies on two non-public `crewai==1.15.45` `Flow` runtime mechanics: replacing `self._state` for atomic multi-field transitions on a frozen Pydantic state model (`crewai/flow/runtime/__init__.py:1866`) and setting `_skip_auto_memory: ClassVar[bool] = True` (`crewai/flow/runtime/__init__.py:898`) to prevent `Flow._flow_post_init()` from auto-instantiating `Memory(storage="lancedb")` and a background `memory-save` `ThreadPoolExecutor`.
+- **Current implementation and limitation**: Installed `crewai==1.15.45` exposes `Flow.state` as a read-only `@property` returning `self._state` with no public atomic state-replacement API, and provides no public `memory=False` flag on `Flow` (`memory=None` triggers auto-creation of `Memory`). Both private hooks are verified and guarded by real-Flow offline integration tests in `backend/tests/test_orchestration_smoke_flow.py`, but could break silently or change semantics across CrewAI upgrades.
+- **Reason for deferral**: No demonstrably equivalent public `crewai==1.15.45` interface exists for atomic frozen-state replacement or disabling Flow auto-memory without creating unintended LanceDB storage and background threads.
+- **Potential impact**: Future CrewAI upgrades could rename or alter `_state` or `_skip_auto_memory`, potentially causing state replacement failures or re-enabling unintended LanceDB memory creation.
+- **Priority**: Medium
+- **Proposed improvement**: Re-verify both mechanisms (and check whether newer CrewAI releases provide public equivalents for atomic structured-state updates and disabling Flow memory) before any CrewAI version upgrade; keep automated regression assertions on `flow.memory is None`, atomic state replacement, and workflow ID consistency.
+- **Target milestone or conditions for revisiting**: Mandatory before any future CrewAI upgrade and reviewed during Phase 2.3.5 / Phase 3 production Flow design.
+- **Status**: Open (Added in Phase 2.3.4)
+
+---
+
 ## Resolved Technical Debt
 
 ### TD-006 — Shared validated-dataset handoff between profiling and DuckDB analytics

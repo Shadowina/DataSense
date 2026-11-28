@@ -28,6 +28,7 @@ def _clean_subprocess_env(tmp_path: Path) -> dict[str, str]:
         "CREWAI_TRACING_ENABLED",
         "OTEL_SDK_DISABLED",
         "PYTHON_DOTENV_DISABLED",
+        "CREWAI_DISABLE_VERSION_CHECK",
         "CREWAI_STORAGE_DIR",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
@@ -87,11 +88,13 @@ assert s1.telemetry_disabled is True
 assert s1.tracing_enabled is False
 assert s1.otel_sdk_disabled is True
 assert s1.dotenv_autoload_disabled is True
+assert s1.version_check_disabled is True
 assert Path(s1.storage_dir) == Path({str(storage_dir)!r}).resolve()
 assert os.environ["CREWAI_DISABLE_TELEMETRY"] == "true"
 assert os.environ["CREWAI_TRACING_ENABLED"] == "false"
 assert os.environ["OTEL_SDK_DISABLED"] == "true"
 assert os.environ["PYTHON_DOTENV_DISABLED"] == "1"
+assert os.environ["CREWAI_DISABLE_VERSION_CHECK"] == "true"
 assert os.environ["CREWAI_STORAGE_DIR"] == str(Path({str(storage_dir)!r}).resolve())
 
 import crewai  # noqa: F401
@@ -191,6 +194,7 @@ def test_python_dotenv_disabled_blocks_crewai_parent_env_autoload_and_keeps_conf
         "CREWAI_DISABLE_TELEMETRY=false\n"
         "CREWAI_TRACING_ENABLED=true\n"
         "OTEL_SDK_DISABLED=false\n"
+        "CREWAI_DISABLE_VERSION_CHECK=false\n"
         "GEMINI_API_KEY=SYNTHETIC_PARENT_GEMINI_KEY\n"
         "GOOGLE_API_KEY=SYNTHETIC_PARENT_GOOGLE_KEY\n"
         "GOOGLE_CLOUD_PROJECT=synthetic-parent-project\n"
@@ -396,3 +400,77 @@ def test_storage_dir_non_directory_and_write_probe_failures_sanitized(
     ok_dir = tmp_path / "clean_writable_dir"
     initialize_crewai_runtime(storage_dir=ok_dir, environ={})
     assert list(ok_dir.glob(".datasense_write_probe_*")) == []
+
+
+def test_version_check_disable_enforcement_conflicts_and_post_init_drift(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from datasense.llm import CrewAIRuntimeState
+
+    # CrewAIRuntimeState must require explicit version_check_disabled (no default).
+    with pytest.raises(ValidationError):
+        CrewAIRuntimeState(
+            initialized=True,
+            telemetry_disabled=True,
+            tracing_enabled=False,
+            otel_sdk_disabled=True,
+            dotenv_autoload_disabled=True,
+            storage_dir=str(tmp_path),
+        )  # type: ignore[call-arg]
+
+    # Accepted pre-init truthy values ("1", "true") succeed; conflicting values fail closed.
+    for accepted in ("1", "true", "TRUE"):
+        env_ok: dict[str, str] = {"CREWAI_DISABLE_VERSION_CHECK": accepted}
+        st = initialize_crewai_runtime(storage_dir=tmp_path / f"vc_ok_{accepted}", environ=env_ok)
+        assert st.version_check_disabled is True
+
+    for conflicting in ("false", "0", "", "no"):
+        with pytest.raises(LLMInitializationError) as conflict_exc:
+            initialize_crewai_runtime(
+                storage_dir=tmp_path / "vc_bad",
+                environ={"CREWAI_DISABLE_VERSION_CHECK": conflicting},
+            )
+        assert conflict_exc.value.details == {
+            "env_var": "CREWAI_DISABLE_VERSION_CHECK",
+            "reason": "conflicting_privacy_env",
+        }
+
+    # Post-init mutation and removal of CREWAI_DISABLE_VERSION_CHECK detected on re-init.
+    script = f"""
+import os
+from datasense.llm import LLMInitializationError, initialize_crewai_runtime
+
+storage_dir = {str(tmp_path / "vc_drift_storage")!r}
+s1 = initialize_crewai_runtime(storage_dir=storage_dir)
+assert s1.version_check_disabled is True
+assert os.environ["CREWAI_DISABLE_VERSION_CHECK"] == "true"
+
+os.environ["CREWAI_DISABLE_VERSION_CHECK"] = "false"
+try:
+    initialize_crewai_runtime()
+except LLMInitializationError as exc:
+    assert exc.details.get("reason") == "conflicting_privacy_env"
+else:
+    raise AssertionError("Expected drift error when CREWAI_DISABLE_VERSION_CHECK mutated")
+
+os.environ.pop("CREWAI_DISABLE_VERSION_CHECK", None)
+try:
+    initialize_crewai_runtime()
+except LLMInitializationError as exc:
+    assert exc.details.get("reason") == "conflicting_privacy_env"
+else:
+    raise AssertionError("Expected drift error when CREWAI_DISABLE_VERSION_CHECK removed")
+
+print("VERSION_CHECK_DRIFT_CAUGHT")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(tmp_path),
+        env=_clean_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "VERSION_CHECK_DRIFT_CAUGHT" in proc.stdout
