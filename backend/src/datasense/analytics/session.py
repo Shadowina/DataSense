@@ -10,15 +10,22 @@ Security, resource & serialization boundaries:
   and is a best-effort safeguard rather than a hard OS-level execution deadline.
 - `max_serialized_result_bytes` bounds the UTF-8 byte length of the serialized
   `QueryResult.rows` JSON payload after final column-level normalization (not the full
-  `EvidenceRecord` envelope). Result rows are fetched before byte-limit measurement;
-  streaming byte controls should be revisited before exposing LLM-generated SQL in Phase 2.2.
+  `EvidenceRecord` envelope). Results are fetched incrementally in small bounded batches
+  with a running lower-bound byte check so oversized result sets abort early rather than
+  eagerly materializing all rows; however, incremental fetching is NOT a complete
+  process-memory bound (a single huge cell, DuckDB intermediate sort/hash/aggregation
+  buffers, DuckDB C++ allocations, and cooperative interruption delays can still consume
+  memory before collection completes).
 - JSON integer serialization uses JavaScript's safe integer range [-(2^53 - 1), 2^53 - 1]
   (`JS_SAFE_INT_MAX = 9,007,199,254,740,991`), distinct from the float64 exact integer
   input precision boundary (±2^53) used for statistical computations. If any integer in a
   returned column falls outside ±(2^53 - 1), all non-null integers in that returned column
   are serialized uniformly as exact decimal strings (`exact_int_string`).
-- Phase 2.1 does NOT expose unrestricted SQL execution and does NOT claim complete
-  sandboxing; full SQLGlot AST policy validation is scheduled for Phase 2.2.
+- Validated SQL execution (`datasense.validation.execute_validated_sql`) enforces
+  SQLGlot AST allowlisting, schema verification, type/precision checks, and complexity
+  limits, but SQLGlot, AST validation, DuckDB configuration, and incremental fetching do
+  NOT constitute a complete security sandbox; the interface remains restricted to
+  controlled development use until process-level isolation is introduced.
 """
 
 from __future__ import annotations
@@ -53,6 +60,7 @@ from datasense.analytics.models import (
     QueryResult,
     ResultColumn,
     TypedParameter,
+    ValidationMetadata,
 )
 from datasense.profiling.config import ProfilerConfig
 from datasense.profiling.loader import CSVSource
@@ -62,6 +70,9 @@ from datasense.profiling.profiler import ProfiledDataset, load_and_profile_csv
 # JavaScript Number.MAX_SAFE_INTEGER (2^53 - 1) for JSON interoperability.
 # Distinct from FLOAT64_EXACT_INT_MAX (2^53) used for statistical precision checks.
 JS_SAFE_INT_MAX = (2**53) - 1
+
+# Batch size for incremental bounded cursor fetching (TD-007 hardening).
+_FETCH_BATCH_SIZE = 64
 
 
 def _as_bool_setting(value: Any, setting_name: str) -> bool:
@@ -163,20 +174,79 @@ def _serialize_cell(
     return str(value), "str"
 
 
+def _estimate_cell_min_serialized_bytes(value: Any) -> int:
+    """Return a guaranteed lower bound on the UTF-8 JSON byte length of a serialized cell.
+
+    Because this value never exceeds the final serialized length (even if an integer column
+    is later promoted uniformly to `exact_int_string`, which adds 2 quote bytes, or a string
+    requires JSON escape sequences), incremental collection can abort immediately when the
+    running lower bound exceeds `max_serialized_result_bytes` without false rejections.
+    """
+    if value is None:
+        return 4  # null
+    if isinstance(value, bool):
+        return 4 if value else 5  # true / false
+    if isinstance(value, int):
+        return len(str(value))
+    if isinstance(value, Decimal):
+        return len(str(value)) + 2  # quoted decimal_string
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return 4  # serialized as null
+        return len(json.dumps(value, allow_nan=False))
+    if isinstance(value, datetime):
+        iso = value.astimezone(UTC).isoformat() if value.tzinfo is not None else value.isoformat()
+        return len(iso) + 2
+    if isinstance(value, date):
+        return len(value.isoformat()) + 2
+    if isinstance(value, (bytes, bytearray)):
+        return (len(value) * 2) + 2
+    if isinstance(value, str):
+        return len(value.encode("utf-8")) + 2
+    return len(str(value).encode("utf-8")) + 2
+
+
 def _compute_query_fingerprint(
     operation_type: str,
     sql: str,
     typed_params: list[TypedParameter],
     dataset_fingerprint: str,
+    validation: ValidationMetadata | None = None,
+    *,
+    timezone: str = "UTC",
 ) -> str:
-    """Compute a deterministic SHA-256 fingerprint including explicit parameter type tags."""
-    payload = {
-        "schema_version": "datasense.query.v2",
-        "operation_type": operation_type,
-        "dataset_fingerprint": dataset_fingerprint,
-        "sql": sql,
-        "parameters": [{"type": p.type, "value": p.value} for p in typed_params],
-    }
+    """Compute a deterministic SHA-256 fingerprint including explicit parameter type tags.
+
+    Uses `datasense.query.v2` for internal predefined operations (backward compatible) and
+    `datasense.query.v3` when SQL validation metadata is attached.
+
+    `datasense.query.v3` identifies the dataset fingerprint, canonical comment-free SQL,
+    typed parameters, validation policy version/dialect, effective row cap, explicit SQL
+    LIMIT, and session timezone. Note: identical fingerprints identify equivalent analytical
+    requests under equivalent policies; they do NOT guarantee identical row ordering if the
+    SQL query omits ORDER BY or has ordering ties.
+    """
+    if validation is None:
+        payload: dict[str, Any] = {
+            "schema_version": "datasense.query.v2",
+            "operation_type": operation_type,
+            "dataset_fingerprint": dataset_fingerprint,
+            "sql": sql,
+            "parameters": [{"type": p.type, "value": p.value} for p in typed_params],
+        }
+    else:
+        payload = {
+            "schema_version": "datasense.query.v3",
+            "operation_type": operation_type,
+            "dataset_fingerprint": dataset_fingerprint,
+            "sql": sql,
+            "parameters": [{"type": p.type, "value": p.value} for p in typed_params],
+            "validation_policy_version": validation.policy_version,
+            "validation_dialect": validation.dialect,
+            "explicit_limit": validation.explicit_limit,
+            "effective_max_rows": validation.effective_max_rows,
+            "timezone": timezone,
+        }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
@@ -318,6 +388,36 @@ class AnalyticalSession:
                 details={"expected": config.threads, "actual": int(threads_row[0])},
             )
 
+        # Pin DuckDB session timezone to UTC BEFORE locking configuration so TIMESTAMPTZ
+        # operations (EXTRACT, DATE_TRUNC) are deterministic across host OS timezones.
+        try:
+            conn.execute("SET TimeZone = 'UTC';")
+            tz_row = conn.execute("SELECT current_setting('TimeZone')").fetchone()
+        except duckdb.Error as exc:
+            raise DatasetRegistrationError("Failed to pin DuckDB session timezone to UTC.") from exc
+
+        if tz_row is None or str(tz_row[0]).strip().upper() != "UTC":
+            raise DatasetRegistrationError(
+                "DuckDB session timezone could not be verified as UTC.",
+                details={"actual": str(tz_row[0]) if tz_row is not None else None},
+            )
+        effective_tz = str(tz_row[0]).strip()
+
+        # Pin DuckDB session timezone to UTC BEFORE locking configuration so TIMESTAMPTZ
+        # operations (EXTRACT, DATE_TRUNC) are deterministic across host OS timezones.
+        try:
+            conn.execute("SET TimeZone = 'UTC';")
+            tz_row = conn.execute("SELECT current_setting('TimeZone')").fetchone()
+        except duckdb.Error as exc:
+            raise DatasetRegistrationError("Failed to pin DuckDB session timezone to UTC.") from exc
+
+        if tz_row is None or str(tz_row[0]).strip().upper() != "UTC":
+            raise DatasetRegistrationError(
+                "DuckDB session timezone could not be verified as UTC.",
+                details={"actual": str(tz_row[0]) if tz_row is not None else None},
+            )
+        effective_tz = str(tz_row[0]).strip()
+
         # Lock configuration BEFORE any untrusted dataset content enters DuckDB.
         try:
             conn.execute("SET lock_configuration = true;")
@@ -330,6 +430,7 @@ class AnalyticalSession:
 
         return ExecutionPolicyMetadata(
             duckdb_version=str(duckdb.__version__),
+            timezone=effective_tz,
             memory_limit=str(mem_row[0]),
             threads=int(threads_row[0]),
             max_temp_directory_size=str(temp_row[0]),
@@ -365,9 +466,9 @@ class AnalyticalSession:
 
     @property
     def schema(self) -> DatasetSchema:
-        """Return the registered DuckDB DatasetSchema."""
+        """Return a defensive deep copy of the registered DuckDB DatasetSchema."""
         self._ensure_open()
-        return self._schema
+        return self._schema.model_copy(deep=True)
 
     @property
     def policy(self) -> ExecutionPolicyMetadata:
@@ -404,12 +505,13 @@ class AnalyticalSession:
         max_rows_override: int | None = None,
         extra_warnings: Sequence[str] | None = None,
         extra_precision_notes: Sequence[str] | None = None,
+        validation: ValidationMetadata | None = None,
     ) -> EvidenceRecord:
         """INTERNAL TRUSTED-ONLY SQL EXECUTOR.
 
         Only trusted, application-generated parameterized SQL from `datasense.analytics`
-        may call this method. Never pass raw user input, LLM output, or CrewAI tool input
-        here; full SQLGlot AST read-only validation will be introduced in Phase 2.2.
+        or canonical AST-approved SQL from `datasense.validation.execute_validated_sql`
+        may call this method. Never pass raw user input, LLM output, or unvalidated SQL here.
         """
         param_list = list(params) if params is not None else []
         typed_params = [_serialize_parameter(p) for p in param_list]
@@ -417,6 +519,10 @@ class AnalyticalSession:
         effective_max_rows = self._config.max_result_rows
         if max_rows_override is not None:
             effective_max_rows = max(1, min(max_rows_override, self._config.max_result_rows))
+
+        max_bytes = self._config.max_serialized_result_bytes
+        kept_rows: list[tuple[Any, ...]] = []
+        truncated = False
 
         with self._exec_lock:
             self._ensure_open()
@@ -449,7 +555,44 @@ class AnalyticalSession:
                     )
                 col_names = [str(desc[0]) for desc in description]
                 _validate_result_column_names(col_names)
-                raw_rows = cursor.fetchmany(effective_max_rows + 1)
+
+                # Per-row fixed JSON key and punctuation overhead: "{" + '"k":' + "," + "}"
+                row_struct_overhead = 2 + max(0, len(col_names) - 1)
+                for col_name in col_names:
+                    encoded_key = json.dumps(col_name, separators=(",", ":")).encode("utf-8")
+                    row_struct_overhead += len(encoded_key) + 1
+
+                running_min_bytes = 2  # JSON array brackets "[]"
+                while True:
+                    remaining_for_probe = (effective_max_rows + 1) - len(kept_rows)
+                    if remaining_for_probe <= 0:
+                        break
+                    batch_size = min(_FETCH_BATCH_SIZE, remaining_for_probe)
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    for raw_row in batch:
+                        if len(kept_rows) >= effective_max_rows:
+                            truncated = True
+                            break
+                        row_min_bytes = row_struct_overhead + sum(
+                            _estimate_cell_min_serialized_bytes(cell) for cell in raw_row
+                        )
+                        row_delta = row_min_bytes + (1 if kept_rows else 0)
+                        if running_min_bytes + row_delta > max_bytes:
+                            raise ResultLimitExceededError(
+                                "Serialized query result rows exceed the configured maximum of "
+                                f"{max_bytes} bytes during incremental collection.",
+                                details={
+                                    "estimated_min_bytes": running_min_bytes + row_delta,
+                                    "rows_collected_before_abort": len(kept_rows),
+                                    "max_serialized_result_bytes": max_bytes,
+                                },
+                            )
+                        running_min_bytes += row_delta
+                        kept_rows.append(raw_row)
+                    if truncated:
+                        break
             except duckdb.InterruptException as exc:
                 raise QueryTimeoutError(
                     f"Query exceeded timeout of {self._config.query_timeout_seconds} seconds "
@@ -482,9 +625,6 @@ class AnalyticalSession:
                 timer.join(timeout=1.0)
 
             elapsed_ms = round((time.perf_counter_ns() - started_ns) / 1_000_000.0, 3)
-
-        truncated = len(raw_rows) > effective_max_rows
-        kept_rows = raw_rows[:effective_max_rows]
 
         warnings: list[str] = list(extra_warnings or [])
         precision_notes: list[str] = list(extra_precision_notes or [])
@@ -520,18 +660,18 @@ class AnalyticalSession:
                     col_repr_sets[idx].add(repr_tag)
             serialized_rows.append(row_dict)
 
-        # Measure serialized rows payload AFTER final column-level normalization.
+        # Measure exact serialized rows payload AFTER final column-level normalization.
         encoded_rows = json.dumps(serialized_rows, allow_nan=False, separators=(",", ":")).encode(
             "utf-8"
         )
         serialized_bytes = len(encoded_rows)
-        if serialized_bytes > self._config.max_serialized_result_bytes:
+        if serialized_bytes > max_bytes:
             raise ResultLimitExceededError(
                 f"Serialized query result rows ({serialized_bytes} bytes) exceed the configured "
-                f"maximum of {self._config.max_serialized_result_bytes} bytes.",
+                f"maximum of {max_bytes} bytes.",
                 details={
                     "serialized_bytes": serialized_bytes,
-                    "max_serialized_result_bytes": self._config.max_serialized_result_bytes,
+                    "max_serialized_result_bytes": max_bytes,
                 },
             )
 
@@ -568,6 +708,8 @@ class AnalyticalSession:
             sql=sql,
             typed_params=typed_params,
             dataset_fingerprint=self._prepared.dataset_fingerprint,
+            validation=validation,
+            timezone=self._policy.timezone,
         )
 
         return EvidenceRecord(
@@ -582,6 +724,7 @@ class AnalyticalSession:
             result=query_result,
             execution_ms=elapsed_ms,
             policy=self._policy,
+            validation=validation,
             warnings=warnings,
             precision_limitations=precision_notes,
         )

@@ -7,7 +7,7 @@ This document is the living technical debt register for DataSense. It records in
 To keep prioritization disciplined, this register distinguishes four categories:
 
 1. **Genuine Technical Debt (tracked under Active Technical Debt Entries)**: Known engineering shortcuts or scalability/maintainability limitations that are intentionally deferred to keep early vertical slices small, testable, and aligned with the roadmap.
-2. **Known Bugs**: Incorrect behavior, silent data corruption, security boundary flaws, or unhandled failures. Bugs are **not** deferred as technical debt; they are fixed before committing a milestone (as done in Phase 1.1 and Phase 2.1 audit remediation). *Currently open: none.*
+2. **Known Bugs**: Incorrect behavior, silent data corruption, security boundary flaws, or unhandled failures. Bugs are **not** deferred as technical debt; they are fixed before committing a milestone (as done in Phase 1.1, Phase 2.1, and Phase 2.2 audit remediation). *Currently open: none.*
 3. **Documented Engine & MVP Policy Limitations (tracked separately below)**: Deliberate conservative policies or inherent embedded-engine boundaries (not bugs or shortcuts) that must be respected by downstream phases and user documentation.
 4. **Intentional MVP Scope Limitations**: Features explicitly excluded from the first release by `docs/PROJECT_SPEC.md` and `README.md` (for example: Excel/PDF ingestion, multi-file joins, predictive model training, scheduled reports, arbitrary Python execution, multi-tenant enterprise administration). These are product scope decisions, not technical debt.
 
@@ -82,14 +82,40 @@ To keep prioritization disciplined, this register distinguishes four categories:
 
 ### TD-007 — Result-memory consumption before serialized byte-limit enforcement
 
-- **Description**: `AnalyticalSession._execute_trusted_sql` fetches up to `max_result_rows + 1` rows and builds the full `serialized_rows` list in Python memory before checking `max_serialized_result_bytes`.
-- **Current implementation and limitation**: In `backend/src/datasense/analytics/session.py`, `cursor.fetchmany(effective_max_rows + 1)` materializes all candidate rows into Python objects before JSON serialization and byte-length checking (`max_serialized_result_bytes` also currently measures the `QueryResult.rows` JSON payload only, not the full `EvidenceRecord`). A query returning wide text cells or constructed string concatenations (e.g., `REPEAT(...)` in LLM-generated SQL) could allocate excessive Python RAM before rejection.
-- **Reason for deferral**: Phase 2.1 only executes trusted application-generated aggregations and summaries over CSVs already bounded to 10 MiB; streaming byte checks were deferred to avoid premature complexity before Phase 2.2 SQL policy design.
-- **Potential impact**: Memory spikes or OOM risk once LLM-generated `SELECT` queries are permitted in Phase 2.2/2.4.
-- **Priority**: High
-- **Proposed improvement**: Replace eager `fetchmany` with incremental row fetching (`fetchone` or small batches) that enforces a running serialized byte budget and per-cell size guard before accumulating rows in memory, paired with Phase 2.2 SQLGlot function allowlisting (blocking string-amplification functions such as `REPEAT`).
-- **Target milestone or conditions for revisiting**: Phase 2.2 (SQL safety and validation, before exposing LLM-generated SQL).
-- **Status**: Open (Added in Phase 2.1)
+- **Description**: Result rows and intermediate query state can still consume memory before Python-level `max_serialized_result_bytes` enforcement aborts collection.
+- **Current implementation and limitation**: In Phase 2.2, `AnalyticalSession._execute_trusted_sql` replaced eager `fetchmany(effective_max_rows + 1)` with incremental bounded batch fetching (`_FETCH_BATCH_SIZE = 64`), applying a running UTF-8 lower-bound byte check (`_estimate_cell_min_serialized_bytes`) during collection and re-checking exact post-normalization `serialized_bytes` after uniform column-level `exact_int_string` encoding. SQLGlot function allowlisting also blocks string-amplification functions (e.g., `REPEAT`). However, **residual exposure remains**: (1) up to 64 rows in a single batch can be materialized by `cursor.fetchmany(64)` before Python inspects row 0, (2) a single oversized cell is allocated before byte checks can reject it, (3) DuckDB intermediate sort/hash/aggregation buffers and C++ allocations outside Python's allocator are bounded only by DuckDB's `memory_limit`, and (4) `max_serialized_result_bytes` bounds only the `QueryResult.rows` JSON payload, not the outer `EvidenceRecord`.
+- **Reason for deferral**: Incremental batch fetching substantially reduces Python-side over-fetching without introducing streaming protocol complexity or an external worker architecture during Phase 2.2.
+- **Potential impact**: Residual in-process memory spikes under adversarial or wide-cell queries; incremental fetching is **not** a complete process-memory bound.
+- **Priority**: Medium (reduced from High after Phase 2.2 mitigation)
+- **Proposed improvement**: Pair incremental fetching with OS-enforced process memory limits in an isolated worker (TD-008) and evaluate adaptive batch sizing / single-row fetch when wide text columns are projected.
+- **Target milestone or conditions for revisiting**: Phase 4 (alongside process-level execution isolation in TD-008).
+- **Status**: Mitigated (Phase 2.2 — not completely eliminated; residual exposure tracked for Phase 4)
+
+---
+
+### TD-008 — Process-level execution isolation and hard OS resource limits
+
+- **Description**: Validated SQL and DuckDB analytical sessions currently run in-process inside the Python application runtime, relying on SQLGlot AST validation, DuckDB configuration locking, DuckDB buffer `memory_limit`, and cooperative `connection.interrupt()` timeouts.
+- **Current implementation and limitation**: Cooperative `connection.interrupt()` is best-effort and not a hard OS execution deadline; DuckDB's `memory_limit` caps DuckDB's buffer manager rather than total process RAM; native engine bugs or memory spikes affect the host Python process. SQLGlot AST validation, canonical round-trip checks, and DuckDB configuration locking are defence-in-depth controls and **do not constitute a complete security sandbox**.
+- **Reason for deferral**: Introducing an ephemeral worker / subprocess architecture or container orchestration was explicitly out of scope for Phase 2.2 local analytical engine work.
+- **Potential impact**: In-process execution is unsuitable for untrusted public or multi-tenant SQL workloads; the validated SQL interface must remain restricted to controlled internal development use until process-level isolation is in place.
+- **Priority**: High (mandatory before public or multi-tenant execution)
+- **Proposed improvement**: Execute analytical sessions inside a dedicated ephemeral subprocess or container worker with OS-enforced memory, CPU, and wall-clock limits (Linux cgroups v2 / `RLIMIT_AS` + `RLIMIT_CPU` or Windows Job Objects with `JOB_OBJECT_LIMIT_PROCESS_MEMORY`), unprivileged OS identity, empty working directory, and hard termination (`SIGKILL` / `TerminateJobObject`) on timeout.
+- **Target milestone or conditions for revisiting**: Phase 4 (FastAPI, PostgreSQL, React and application integration — mandatory prior to public or multi-tenant SQL exposure).
+- **Status**: Open (Added in Phase 2.2)
+
+---
+
+### TD-009 — Floating-point statistical cancellation and numerical stability evaluation
+
+- **Description**: Standard IEEE-754 float64 statistical functions (`STDDEV`, `STDDEV_SAMP`, and float-cast aggregates) can exhibit severe rounding or catastrophic cancellation on high-magnitude, low-variance inputs even when all individual inputs fall within `±2^53`.
+- **Current implementation and limitation**: Phase 2.2 audit probes demonstrated that `STDDEV_SAMP` on `[2^52 + 1, 2^52 + 2, 2^52 + 3]` (all inputs `< 2^53`) returned `0.7071067811865476` instead of exact `1.0` due to float64 ULP (`1.0` at `2^52`). Phase 2.2 remediation attaches an explicit `precision_limitations` warning whenever `STDDEV` or `STDDEV_SAMP` is invoked, without implementing an arbitrary-precision statistical engine.
+- **Reason for deferral**: Evaluating numerical stability tolerances across representative analytical workloads belongs in systematic benchmark evaluation rather than ad-hoc SQL validator heuristics.
+- **Potential impact**: High-magnitude, low-variance datasets can produce materially degraded float64 dispersion estimates if consumers assume `±2^53` guarantees statistical accuracy.
+- **Priority**: Low–Medium
+- **Proposed improvement**: Add high-magnitude/low-variance numerical stability test cases to the Phase 5 evaluation suite, quantify acceptable metric tolerances, and assess shifted/compensated variance computation if benchmark workloads require it.
+- **Target milestone or conditions for revisiting**: Phase 5 (Evaluation and reliability).
+- **Status**: Open (Added in Phase 2.2)
 
 ---
 
@@ -107,9 +133,10 @@ To keep prioritization disciplined, this register distinguishes four categories:
 
 The following constraints are intentional MVP policies or inherent embedded-engine properties rather than deferred shortcuts:
 
-- **Cooperative query cancellation and process-memory bounds**: DuckDB's `connection.interrupt()` is cooperative (not a hard OS execution deadline), and DuckDB's `memory_limit` caps DuckDB's internal buffer manager rather than total Python process RAM.
-- **Incomplete sandbox prior to Phase 2.2**: DuckDB engine-level controls (`enable_external_access=false`, `python_enable_replacements=false`, disabled extensions, `lock_configuration=true`) and internal `_execute_trusted_sql` do not constitute a complete sandbox for untrusted SQL; SQLGlot AST policy validation is required in Phase 2.2.
-- **Application-level prepared-dataset integrity**: `ProfiledDataset`'s defensive snapshot and `profile_integrity_hash` protect against accidental mutation or metadata drift across module boundaries, not against arbitrary malicious Python code executing inside the same process.
-- **Conservative column-level large-integer statistical policy**: Integer columns containing any registered value outside IEEE-754 float64 exact integer precision (`±2^53`) restrict float-cast DuckDB operations (`AVG`, `MEDIAN`, `STDDEV_SAMP`, `QUANTILE_CONT`, `CORR`) at the column level to prevent silent precision loss or false zero variance—even if a filtered subset happens to fall within `±2^53`. Implementing an arbitrary-precision statistical engine is intentionally out of MVP scope.
+- **Non-sandbox in-process security boundary (controlled development use)**: SQLGlot AST validation, canonical round-trip checks, incremental fetching, and DuckDB configuration locking (`enable_external_access=false`, `python_enable_replacements=false`, disabled extensions, `TimeZone='UTC'`, `lock_configuration=true`) provide defence in depth but do not form a complete security sandbox. Hard process-level isolation is tracked in `TD-008`.
+- **Cooperative query cancellation and buffer-only DuckDB memory cap**: DuckDB's `connection.interrupt()` is cooperative and `memory_limit` caps DuckDB's buffer manager rather than total Python process memory (hard OS limits tracked in `TD-008`; residual result-memory exposure tracked in `TD-007`).
+- **Application-level prepared-dataset integrity**: `ProfiledDataset`'s defensive snapshot and `profile_integrity_hash` (along with `AnalyticalSession.schema`'s defensive deep copy) protect against accidental mutation or metadata drift across module boundaries, not against arbitrary malicious Python code executing inside the same process.
+- **Conservative column-level and derived-integer precision policy**: Integer columns with any value outside IEEE-754 float64 exact integer precision (`±2^53`), as well as non-literal derived integer arithmetic (`+`, `-`, `*`) and `SUM(INT)`, conservatively block float-cast statistical aggregates (`AVG`, `MEDIAN`, `STDDEV`, `STDDEV_SAMP`, `QUANTILE_CONT`, `CORR`), float division (`/`), float-mixed operations, and `ROUND`/`FLOOR`/`CEIL`, while preserving exact integer expressions, `MIN`, `MAX`, `SUM`, `COUNT`, `COUNT DISTINCT`, and lossless `exact_int_string` serialization. General-purpose range inference and arbitrary-precision statistics are intentionally out of MVP scope.
+- **Nondeterministic ordering when `ORDER BY` is absent or contains ties**: Queries omitting `ORDER BY` or sorting on keys with duplicate values may return rows in nondeterministic order (especially under `LIMIT` or engine row-cap truncation). Synthetic `ORDER BY` clauses are deliberately not injected so user/agent SQL semantics are not silently altered.
 - **Extreme floating-point aggregation limitations**: DuckDB's `AVG` and `STDDEV_SAMP` on extreme finite `DOUBLE` values (e.g., `1e308`) may overflow internally to non-finite values; these are explicitly omitted as `None` with a warning rather than fabricating values.
 - **Timestamp precision fallbacks**: DuckDB `TIMESTAMP`/`TIMESTAMPTZ` and Python `datetime` operate at microsecond precision; timestamps containing non-zero nanosecond digits fall back explicitly to `VARCHAR` with `fallback_applied=True` to avoid silent truncation.
