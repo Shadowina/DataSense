@@ -1,0 +1,51 @@
+"""Centralized LLM configuration, privacy runtime initialization, and native Gemini factory.
+
+Importing `datasense.llm` does NOT import CrewAI, read credentials, touch the filesystem,
+or perform network requests.
+"""
+
+from datasense.llm.config import (
+    DEFAULT_LLM_MAX_OUTPUT_TOKENS,
+    DEFAULT_LLM_MODEL,
+    DEFAULT_LLM_PROVIDER,
+    DEFAULT_LLM_TEMPERATURE,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
+    LLMConfig,
+)
+from datasense.llm.exceptions import (
+    LLMConfigurationError,
+    LLMError,
+    LLMInitializationError,
+    LLMProviderError,
+    LLMTimeoutError,
+)
+from datasense.llm.factory import build_crewai_llm
+from datasense.llm.runtime import (
+    CREWAI_PRIVACY_ENV_DEFAULTS,
+    DEFAULT_CREWAI_STORAGE_DIRNAME,
+    CrewAIRuntimeState,
+    get_crewai_runtime_state,
+    get_default_crewai_storage_dir,
+    initialize_crewai_runtime,
+)
+
+__all__ = [
+    "CREWAI_PRIVACY_ENV_DEFAULTS",
+    "DEFAULT_CREWAI_STORAGE_DIRNAME",
+    "DEFAULT_LLM_MAX_OUTPUT_TOKENS",
+    "DEFAULT_LLM_MODEL",
+    "DEFAULT_LLM_PROVIDER",
+    "DEFAULT_LLM_TEMPERATURE",
+    "DEFAULT_LLM_TIMEOUT_SECONDS",
+    "CrewAIRuntimeState",
+    "LLMConfig",
+    "LLMConfigurationError",
+    "LLMError",
+    "LLMInitializationError",
+    "LLMProviderError",
+    "LLMTimeoutError",
+    "build_crewai_llm",
+    "get_crewai_runtime_state",
+    "get_default_crewai_storage_dir",
+    "initialize_crewai_runtime",
+]

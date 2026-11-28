@@ -23,3 +23,42 @@ Excel/PDF ingestion, multi-file joins, predictive model training, scheduled repo
 6. Never commit secrets, private datasets, or generated user data.
 
 See `docs/` for the implementation specification.
+
+## Backend dependency management and rollback
+
+> **Verified platform scope:** Backend lockfiles (`backend/requirements.txt` and `backend/requirements-dev.txt`) are verified on **Windows (`win_amd64`) with Python 3.12.10 and `pip==26.3`**. Linux and macOS deployment lockfiles have **not** yet been verified.
+
+### Reproducing the locked environment (fresh virtual environment)
+Create a fresh Python 3.12.10 virtual environment and install directly from the committed lockfiles:
+
+```powershell
+py -3.12 -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install --upgrade pip==26.3
+# Runtime-only installation:
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+# Or full development + test installation (includes runtime lock via -r requirements.txt):
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\backend\.venv\Scripts\python.exe -m pip check
+```
+
+### Regenerating lockfiles after intentional changes to `.in` files
+Direct dependency inputs live in `backend/requirements.in` (runtime) and `backend/requirements-dev.in` (development). Do **not** treat `pip --report` JSON output as an installable lockfile. To regenerate both locks cleanly without polluting the active workspace:
+
+1. Create a fresh temporary Python 3.12.10 virtual environment **outside** the repository and upgrade `pip==26.3`.
+2. Install runtime inputs: `python -m pip install -r backend/requirements.in`, then run `python -m pip check`.
+3. Export sorted `name==version` pins from `pip freeze --exclude-editable` (excluding `pip`) into `backend/requirements.txt`, preserving `; sys_platform == "win32"` markers on Windows-only packages (`colorama`, `pywin32`, or any newly added Windows-only distribution).
+4. In the same temporary environment, install development inputs: `python -m pip install -r backend/requirements-dev.in`, then run `python -m pip check`.
+5. Compute the disjoint set difference (packages added beyond `backend/requirements.txt`, excluding `pip`), verify zero version drift in runtime packages, and write `-r requirements.txt` followed by the sorted dev-only `name==version` pins to `backend/requirements-dev.txt`.
+6. Verify clean-room reproducibility by installing `backend/requirements.txt` and `backend/requirements-dev.txt` into two fresh empty temporary virtual environments and running `pip check`, `pytest`, and `ruff`.
+
+### Git-based rollback to the Phase 2.2 baseline (`b053db1`)
+To roll the backend environment back to the verified Phase 2.2 pre-CrewAI dependency baseline (`b053db1`) without relying on any external scratch files:
+
+```powershell
+git checkout b053db1 -- backend/requirements.txt backend/requirements-dev.txt
+Remove-Item -Recurse -Force backend\.venv
+py -3.12 -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install --upgrade pip==26.3
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\backend\.venv\Scripts\python.exe -m pip check
+```

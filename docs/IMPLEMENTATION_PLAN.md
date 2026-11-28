@@ -49,11 +49,14 @@ Build in vertical slices. Do not generate the entire application in one coding-a
 - **Reported verification**: `255` passing tests (`77` pre-Phase 2.2 + `133` initial Phase 2.2 + `45` remediation regression tests), clean `ruff check .`, clean `ruff format --check .`, and clean `pip check`. Local verification and Git merge from `feature/sql-validation` remain pending.
 - **Exit**: Restrictive SQL validation, canonical round-trip checks, adversarial security/precision suites, and mitigated result-memory controls pass; validated execution remains restricted to controlled internal development use until Phase 4 process isolation (`TD-008`). *(Met, pending local verification and merge)*
 
-### Phase 2.3 — CrewAI and Gemini integration *(Next)*
-- Verify CrewAI and Gemini provider compatibility with the existing Python 3.12 environment and pinned dependencies using current official documentation.
-- Configure Gemini credentials securely via environment variables (never hardcoded or committed).
-- Define typed Pydantic schemas for structured agent outputs.
-- Establish a minimal, bounded CrewAI experiment with strict iteration/runtime budgets and mocked unit tests.
+### Phase 2.3 — CrewAI and Gemini integration *(In Progress — 2.3.1, 2.3.1b & 2.3.2 implemented and remediated; 2.3.3 pending)*
+- **2.3.1 & 2.3.1b (Completed):** Verified `crewai[google-genai]==1.15.45` (`google-genai==1.65.0`, native provider without LiteLLM) with `pydantic==2.12.5` / `pydantic_core==2.41.5` in an isolated Python 3.12.10 Windows environment (`0` OSV advisories across all 133 candidate packages; `255` existing tests passing). Identified silently ignored `max_tokens` / top-level `timeout` / `max_retries` on `GeminiCompletion` and verified `client_params={"http_options": HttpOptions(timeout=ms, retry_options=HttpRetryOptions(attempts=1))}` forwarding.
+- **2.3.2 (Implemented & acceptance-remediated, pending commit):**
+  - Introduced `backend/requirements.in` (including direct `python-dotenv==1.2.4`) and `backend/requirements-dev.in` with reproducible Windows + Python 3.12.10 lockfiles (`backend/requirements.txt`, `backend/requirements-dev.txt`, preserving `; sys_platform == "win32"` markers; Linux deployment not yet verified), harmonized lockfile regeneration and Git-based rollback (`b053db1`) documentation in `README.md`, and verified clean-room runtime-only and dev installations in fresh temporary virtual environments.
+  - Adopted `crewai[google-genai]==1.15.45`, `google-genai==1.65.0`, `pydantic==2.12.5`, `pydantic_core==2.41.5` in `backend/.venv` (retaining `pip==26.3`, `duckdb==2.0.1`, `pandas==3.1.1`, `sqlglot==30.35.0`, and all 255 pre-existing tests passing).
+  - Implemented and hardened `backend/src/datasense/llm/` (`config.py`, `exceptions.py`, `runtime.py`, `factory.py`, `__init__.py`): frozen `LLMConfig` with sanitized `from_env()` / `from_mapping()` boundaries and clean `__cause__`/`__context__` error hygiene, idempotent pre-import CrewAI privacy/storage/`PYTHON_DOTENV_DISABLED=1` initialization with deterministic project-derived default path, boundary drift checks, and lightweight write probes, native Gemini factory (`build_crewai_llm`), upstream provider secret-exposure documentation, and bounded offline unit/subprocess tests.
+  - Updated `.env.example`, `.gitignore`, `README.md`, `docs/ARCHITECTURE.md`, and `docs/TESTING_AND_EVALUATION.md`.
+- **2.3.3 (Next):** Implement minimal bounded CrewAI + Flow smoke slice (`datasense/orchestration/`) with explicit `tracing=False`, structured Pydantic outputs, real non-mocked event-bus tests in a loopback-enabled environment, provider error-mapping/retry tests, offline `StubLLM` tests, and an explicitly opt-in live Gemini smoke test using synthetic non-sensitive input (live model reachability/structured-output verification for provisional `gemini-3.5-flash-lite` remains pending).
 - **Exit**: Minimal CrewAI + Gemini call runs reproducibly with validated structured output locally and under deterministic offline tests.
 
 ### Phase 2.4 — Agent analytical tools
@@ -80,7 +83,7 @@ Build in vertical slices. Do not generate the entire application in one coding-a
 ## Phase 4 — FastAPI, PostgreSQL, React and application integration
 - Add Docker Compose for local PostgreSQL (and Redis when asynchronous background jobs are introduced).
 - Implement FastAPI service with `/api/v1` dataset upload, profiling, analysis, trace, deletion, and health endpoints per `docs/API_SPEC.md`.
-- Implement private local storage adapter (outside public web root) and ownership abstraction.
+- Implement private local storage adapter (outside public web root) and ownership abstraction, enforcing explicit path-disjointness (`is_relative_to`) between `CREWAI_STORAGE_DIR` and the actual configured dataset upload root.
 - Implement PostgreSQL persistence and Alembic migrations per `docs/DATABASE_SCHEMA.md`.
 - Implement process-level isolation for analytical execution (`TD-008` in `docs/TECHNICAL_DEBT.md`) using dedicated workers with OS-enforced memory, CPU, and wall-clock limits, hard timeout termination, and restricted privileges.
 - Build React + TypeScript frontend: CSV upload, dataset explorer/profile view, analysis workspace, report/chart viewer, and execution trace display.
