@@ -17,15 +17,40 @@
 - PostgreSQL persistence and ownership checks *(Phase 4)*.
 - Upload lifecycle and deletion *(Phase 4)*.
 
-### Current automated test status (as of Phase 2.3.2 remediation)
+### Current automated test status (as of Phase 2.3.3 closure)
+- **Free-tier-first development constraint:** Offline deterministic testing is the default; live LLM calls require explicit developer authorization (`DATASENSE_RUN_LIVE_LLM_TESTS=true`), enforce bounded token usage (`<= 512` output tokens in the smoke test), use synthetic non-sensitive inputs only, and impose no requirement to enable paid billing.
 - **Baseline preserved:** All `255` pre-existing Phase 1 / 1.1 / 2.1 / 2.2 tests continue to pass unchanged after adopting `crewai[google-genai]==1.15.45` and `pydantic==2.12.5`.
 - **Phase 2.3.2 offline LLM tests (`test_llm_config.py`, `test_llm_runtime.py`, `test_llm_factory.py`):** Verify frozen `LLMConfig` validation, sanitized `from_env()` / `from_mapping()` boundaries without leaking raw secrets or sensitive `__cause__`/`__context__` chains, `SecretStr` exclusion vs. masking, lazy import hygiene, deterministic default storage path, idempotent pre-import CrewAI privacy/storage/`PYTHON_DOTENV_DISABLED=1` initialization, post-init storage and privacy drift detection, lightweight storage write-probe handling, premature-import rejection, native `GeminiCompletion` selection without LiteLLM/Vertex AI, exact `temperature`/`max_output_tokens`/`HttpOptions(timeout=ms, retry_options=HttpRetryOptions(attempts=1))` forwarding via mocked `google-genai` transport, and zero external network/DNS calls under Windows-safe loopback-permitting test guards with bounded subprocess timeouts.
-- **Event bus unit-test scope & Phase 2.3.3+ testing guardrails:**
-  - `test_llm_factory.py` captures `crewai_event_bus.emit` synchronously to keep unit tests deterministic in Windows sandboxes that block loopback `socketpair()`; this verifies SDK forwarding only and does **not** verify the complete asynchronous CrewAI event-bus lifecycle.
-  - Upcoming orchestration milestones (Phase 2.3.3+) MUST include: (1) real non-mocked `crewai_event_bus` (`emit`, `flush`, `shutdown`) integration tests in a loopback-enabled environment, (2) explicit verification of `tracing=False` on Crews and Flows even when synthetic local CrewAI credentials exist, (3) provider execution error mapping (`LLMProviderError` / `LLMTimeoutError`) and CrewAI built-in rate-limit retry behavior without secret leakage, (4) explicit structured-output validation tests, and (5) synthetic credentials with zero external network access in all ordinary automated tests.
-- **Offline test guards vs. security:** Test socket/DNS guards verify accidental network isolation during unit tests only and are **not** a production security boundary.
-- **Pending live verification:** No live Gemini API requests are run in default `pytest`; live model reachability, authentication, and server-side structured-output compatibility for `gemini-3.5-flash-lite` remain pending an explicitly authorized live smoke test in Phase 2.3.3.
-- **Important caveats**: Test counts are **not** measured line/branch code coverage (coverage instrumentation has not yet been collected). Passing these tests verifies the covered contracts and regression scenarios only; it does **not** establish complete security, arbitrary-precision numerical accuracy, or production readiness (process-level isolation remains deferred to Phase 4 under `TD-008`, and benchmark evaluation is scheduled for Phase 5).
+- **Phase 2.3.3 offline orchestration integration tests (`test_orchestration_models.py`, `test_orchestration_smoke_crew.py`):**
+  - Verify `DatasetDescription` and `DatasetAssessment` bounds, duplicate-column rejection, sanitized `from_mapping()`, lazy import hygiene (no eager `crewai` import), and independent `_validate_crew_output()` rejection of missing, wrong-type, extra-field, and `model_construct`-corrupted outputs.
+  - Execute real `Agent`, `Task`, and sequential `Crew.kickoff()` in isolated subprocesses (with isolated temp `LOCALAPPDATA` / `CREWAI_STORAGE_DIR`, scrubbed credentials, bounded timeouts, and external socket/DNS blocking permitting Windows loopback `127.0.0.1`/`::1`): verifies injected `BaseLLM` execution without credentials, fresh Agent/Task instances per run, untrusted JSON prompt isolation (including braces/instruction-like column names), the **real unmocked CrewAI event bus lifecycle** (`emit`, `flush`, `shutdown`) with `tracing=False` and `Telemetry().ready is False`, malformed/missing/corrupt output rejection, mocked native `GeminiCompletion` provider timeout/auth/rate-limit/server/obscured error mapping with sanitized exceptions (`__cause__ is None`, `__context__ is None`), and measured LLM/SDK call counts (`1` on success/timeout/auth/503/native-malformed, `3` on HTTP `429` due to CrewAI's built-in retry wrapper, `4` on non-native raw text due to CrewAI's `Converter.to_pydantic()`).
+- **Opt-in live Gemini smoke test (`test_orchestration_live_smoke.py`, marked `@pytest.mark.live_llm`):**
+  - Skipped unconditionally during normal `pytest` execution without reading credentials or initiating network requests.
+  - Requires explicit opt-in (`DATASENSE_RUN_LIVE_LLM_TESTS=true`) and explicit `LLM_API_KEY` in process environment, caps output tokens (`<= 512`), uses synthetic non-sensitive metadata (`synthetic_retail_smoke`), initializes CrewAI privacy/temp storage, and performs no additional application retries.
+  - **Windows PowerShell credential-input caveat and safe clipboard workaround:** Masked interactive PowerShell input can alter or truncate pasted API keys, causing HTTP `401`/`400` authentication failures. Instead of typing/pasting into a masked prompt or storing keys in shell history, copy the key to the clipboard, load it directly into the temporary process environment with `(Get-Clipboard -Raw).Trim()`, run the opt-in test, and immediately clear the temporary environment variables (`LLM_API_KEY`, `DATASENSE_RUN_LIVE_LLM_TESTS`, and `LLM_MODEL`) and overwrite the active clipboard with `Set-Clipboard -Value " "` (do **not** use `Set-Clipboard -Value ""`, which fails in Windows PowerShell with `ArgumentNullException`). Note that replacing active clipboard contents does **not** clear Windows clipboard history (`Win+V`); remove any retained credential entry from clipboard history manually.
+    ```powershell
+    $env:DATASENSE_RUN_LIVE_LLM_TESTS = "true"
+    $env:LLM_API_KEY = (Get-Clipboard -Raw).Trim()
+    # Optional: $env:LLM_MODEL = "gemini-3.5-flash-lite"
+    Set-Location backend
+    try {
+        .\.venv\Scripts\python.exe -m pytest tests/test_orchestration_live_smoke.py -v -rs
+    } finally {
+        Remove-Item Env:\LLM_API_KEY, Env:\DATASENSE_RUN_LIVE_LLM_TESTS, Env:\LLM_MODEL -ErrorAction SilentlyContinue
+        Set-Clipboard -Value " "
+        Set-Location ..
+    }
+    ```
+- **Developer-reported live smoke verification (Phase 2.3.3):**
+  - Manually executed by the developer on Windows (`Python 3.12.10`) using `gemini-3.5-flash-lite` on the Google Gemini Developer API free tier with synthetic dataset metadata only: `test_live_gemini_dataset_assessment_smoke` — **`1 passed, 0 failed` in `9.39s`**.
+  - Emitted **`13` CrewAI deprecation warnings**; these warnings are intentionally **not** suppressed and are recorded as a compatibility follow-up for **Phase 2.3.5**.
+  - Initial HTTP `401` and `400` failures occurred under masked PowerShell input and were resolved via the clipboard-to-environment workaround above with zero application code or dependency changes.
+  - Normal `pytest` execution continues to skip the live test by default.
+- **Event bus unit-test scope & remaining Phase 2.3.4+ testing guardrails:**
+  - `test_llm_factory.py` retains synchronous `crewai_event_bus.emit` capture strictly for SDK option-forwarding unit tests; full unmocked event-bus verification runs in `test_orchestration_smoke_crew.py` with Windows loopback permitted and must be carried into Phase 2.3.4 Flow tests.
+  - Upcoming Flow and production orchestration milestones MUST continue requiring explicit `tracing=False`, synthetic credentials with zero external network access in ordinary tests, structured-output validation, and `TD-008` process-level isolation in Phase 4.
+- **Offline test guards vs. security:** Test socket/DNS guards verify accidental network isolation during unit/integration tests only and are **not** a production security boundary.
+- **Important caveats**: Test counts are **not** measured line/branch code coverage (coverage instrumentation has not yet been collected). Passing offline tests and the developer's minimal live smoke test verifies only the covered contracts and minimal structured-output connectivity; it does **not** establish production readiness, analytical accuracy, complete security, or arbitrary-precision numerical accuracy (process-level isolation remains deferred to Phase 4 under `TD-008`, deprecation warning review is scheduled for Phase 2.3.5, and benchmark evaluation is scheduled for Phase 5).
 
 ### Agent/Flow tests
 - Planner cannot reference nonexistent columns.

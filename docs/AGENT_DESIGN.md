@@ -65,3 +65,7 @@ Use explicit Pydantic models for state payloads and outputs. Do not pass large r
 - State when the dataset cannot answer the question.
 - Prefer simple analyses that answer the question.
 - Respect execution budgets and permitted columns.
+
+## Integration smoke component (Phase 2.3.3 — non-production)
+- `backend/src/datasense/orchestration/smoke_crew.py` defines a minimal **Dataset Assessment Specialist** agent, single task, and sequential crew (`run_dataset_assessment`) strictly as an integration smoke harness to verify CrewAI orchestration, `DatasetAssessment` structured-output validation, provider error boundaries, and offline testability.
+- It is **not** one of the four production agents above, does **not** replace the **Investigation Planner**, has zero analytical tools (`tools=[]`), and performs metadata-only assessment without claiming row inspection or computed findings.
