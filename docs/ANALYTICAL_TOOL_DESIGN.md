@@ -1,10 +1,10 @@
 # Analytical Tool Architecture and CrewAI Compatibility Design (Phase 2.4)
 
 > **Status & Evidence Distinction:** This document explicitly distinguishes four categories of statements:
-> 1. **Implemented behavior** — verified in `backend/src/datasense/` as of Phase 2.3.5 (`653034c`, `356` passing offline tests).
+> 1. **Implemented behavior** — verified in `backend/src/datasense/` including Phase 2.4.2's framework-independent tool core (`backend/src/datasense/tools/`: `config.py`, `schemas.py`, `context.py`, `serializer.py`, `exceptions.py`, `executors.py`, `__init__.py`, zero `crewai` imports).
 > 2. **Experimentally verified compatibility** — measured via isolated offline compatibility probes (Probes A–E) against `crewai==1.15.45`, `google-genai==1.65.0`, and `pydantic==2.12.5` with real `AnalyticalSession` and mocked external `google.genai.Client` only.
-> 3. **Proposed Phase 2.4 architecture & contracts** — approved direction for Phases `2.4.2`–`2.4.5` (not yet implemented).
-> 4. **Unresolved limitations & risks** — known upstream, cross-thread, compaction, or live-API constraints requiring explicit verification or Phase 4/5 mitigation.
+> 3. **Proposed / planned CrewAI integration (Phases `2.4.3`–`2.4.5`)** — CrewAI `BaseTool` adapters (`analytical_tools.py`), validated SQL tool adapter, and bounded analytical investigation harness (not yet implemented).
+> 4. **Unresolved limitations & deferred integration gates** — known upstream, cross-thread, compaction, or live-API constraints requiring explicit verification in Phases `2.4.3`–`2.4.5` or Phase 4/5 mitigation.
 
 ---
 
@@ -190,55 +190,55 @@ llm (independent) ┼─── tools ───┘   (Phase 2.4.2 core has ZERO c
    7. Catch all exceptions cleanly into framework-neutral `ToolErrorResult` (translated to sanitized CrewAI `ToolFailure` by the adapter in `2.4.3`–`2.4.4`).
 5. **Caching disabled:** Adapters set `cache_function=_disable_cache` (preserving `SerializableCallable`) and Agents/Crews set `cache=False`.
 
-### 5.2 Tool 1 — `inspect_schema`
-- **LLM-facing description:** `"Return the active dataset's registered table name, row count, column names, logical types, SQL types, nullability, and precision notes. Call this first before referencing column names in other tools."`
+### 5.2 Tool 1 — `inspect_schema` *(Core implemented in Phase 2.4.2; CrewAI adapter planned for 2.4.3)*
+- **LLM-facing description:** `"Return the active dataset's registered table name, row count, column names, inferred types, DuckDB SQL types, nullability, and precision notes. Call this first before referencing column names in other tools."`
 - **Input schema (`InspectSchemaInput`):** No fields (`extra="forbid"`).
 - **Underlying operation:** `datasense.analytics.inspect_schema(session) -> tuple[DatasetSchema, EvidenceRecord]`.
-- **LLM-facing output payload:** `status="ok"`, `tool="inspect_schema"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `table_name`, `row_count`, `column_count`, `columns` (`name`, `logical_type`, `sql_type`, `nullable`, `fallback_applied`, `exceeds_float64_exact_int`), `warnings`, `precision_limitations`, `data_notice`.
+- **LLM-facing output payload:** `status="ok"`, `tool="inspect_schema"`, `operation_type="schema_inspection"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `table_name`, `row_count`, `column_count`, `columns` (authoritative `RegisteredColumn` fields: `name`, `inferred_type`, `duckdb_type`, `nullable`, `non_null_count`, `null_count`, `exceeds_float64_exact_int`, `fallback_applied`, `fallback_reason`, `precision_note`), `result_truncated`, `preview_truncated`, `cell_values_truncated`, `warnings`, `precision_limitations`, `data_notice`.
 - **Evidence handling:** Defensive snapshot of `EvidenceRecord` (`operation_type="schema_inspection"`) retained in authoritative store before returning `evidence_id`.
-- **Error behavior:** `SESSION_CLOSED`, `BUDGET_EXCEEDED`, `DUPLICATE_CALL_LIMIT`, `EVIDENCE_STORE_LIMIT_EXCEEDED`, `PAYLOAD_BUDGET_EXCEEDED`.
+- **Error behavior:** `SESSION_CLOSED`, `BUDGET_EXCEEDED`, `PER_TOOL_BUDGET_EXCEEDED`, `DUPLICATE_CALL_LIMIT`, `TIME_BUDGET_EXCEEDED`, `EVIDENCE_STORE_LIMIT_EXCEEDED`, `PAYLOAD_BUDGET_EXCEEDED`.
 - **Examples:** Valid `{}`; Rejected `{"table_name": "other"}` (`INVALID_TOOL_INPUT`).
 
-### 5.3 Tool 2 — `count_rows`
+### 5.3 Tool 2 — `count_rows` *(Core implemented in Phase 2.4.2; CrewAI adapter planned for 2.4.3)*
 - **LLM-facing description:** `"Count rows in the active dataset matching optional column filters. Use this for exact row counts or filtered subset sizes."`
-- **Input schema (`CountRowsInput`):** `filters: list[ToolFilterInput] | None = Field(default=None, max_length=10)` (canonical duplicate key normalizes `filters=None` and `filters=[]` identically).
+- **Input schema (`CountRowsInput`):** `filters: list[ToolFilterInput] | None = Field(default=None, max_length=10)` (canonical duplicate key normalizes `filters=None` and `filters=[]` identically; preserves strict `bool`/`int`/`float`/`str`/`date`/`datetime`/`None` types).
 - **Underlying operation:** `datasense.analytics.count_rows(session, filters=...) -> tuple[int, EvidenceRecord]`.
-- **LLM-facing output payload:** `status="ok"`, `tool="count_rows"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `row_count`, `filter_count`, `warnings`, `precision_limitations`, `data_notice`.
+- **LLM-facing output payload:** `status="ok"`, `tool="count_rows"`, `operation_type="row_count"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `row_count`, `filter_count`, `result_truncated`, `preview_truncated`, `cell_values_truncated`, `warnings`, `precision_limitations`, `data_notice`.
 - **Evidence handling:** Defensive snapshot of `EvidenceRecord` (`operation_type="row_count"`).
-- **Error behavior:** `INVALID_TOOL_INPUT`, `UNSUPPORTED_OPERATION`, `QUERY_TIMEOUT`, `BUDGET_EXCEEDED`, `DUPLICATE_CALL_LIMIT`, `SESSION_CLOSED`.
+- **Error behavior:** `INVALID_TOOL_INPUT`, `UNSUPPORTED_OPERATION`, `QUERY_TIMEOUT`, `BUDGET_EXCEEDED`, `PER_TOOL_BUDGET_EXCEEDED`, `DUPLICATE_CALL_LIMIT`, `TIME_BUDGET_EXCEEDED`, `SESSION_CLOSED`.
 - **Examples:** Valid `{"filters": [{"column": "region", "op": "eq", "value": "North"}]}`; Rejected `{"filters": [{"column": "missing_col", "op": "eq", "value": "North"}]}` (`UNSUPPORTED_OPERATION`), `{"filters": [{"column": "region", "op": "is_null", "value": "x"}]}` (`INVALID_TOOL_INPUT`).
 
-### 5.4 Tool 3 — `grouped_aggregation`
+### 5.4 Tool 3 — `grouped_aggregation` *(Core implemented in Phase 2.4.2; CrewAI adapter planned for 2.4.3)*
 - **LLM-facing description:** `"Compute grouped aggregations (count, count_distinct, sum, avg, min, max, median, stddev) over the active dataset with optional filters, ordering, and row limit."`
 - **Input schema (`GroupedAggregationInput`):**
-  - `group_by: list[str] = Field(min_length=1, max_length=5)`
-  - `aggregations: list[ToolAggregationInput] = Field(min_length=1, max_length=10)` (`op: AggregationOp`, `column: str | None = None`, `alias: str | None = None`)
-  - `filters: list[ToolFilterInput] | None = Field(default=None, max_length=10)`
-  - `order_by: list[ToolOrderInput] | None = Field(default=None, max_length=5)` (`column: str`, `direction: Literal["asc", "desc"] = "asc"`)
-  - `limit: int | None = Field(default=50, ge=1, le=200)` (tighter default/cap than engine's `1000`; engine cap still applies)
+  - `group_by: list[str]` (`1..5` nonblank identifiers)
+  - `aggregations: list[ToolAggregationInput]` (`1..10`; `op: AggregationOp`, `column: str | None = None`, `alias: str | None = None`)
+  - `filters: list[ToolFilterInput] | None = None` (`<= 10`)
+  - `order_by: list[ToolOrderInput] | None = None` (`<= 5`; `column: str`, `direction: Literal["asc", "desc"] = "asc"`)
+  - `limit: int = 50` (`1..200`, strict `int`; `None` normalized to `50`; engine cap still applies)
 - **Underlying operation:** `datasense.analytics.grouped_aggregation(...) -> EvidenceRecord`.
-- **LLM-facing output payload:** Bounded tabular envelope (`evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `columns` with `value_encoding`, `rows` preview, `returned_row_count`, `preview_row_count`, `result_truncated`, `preview_truncated`, `cell_values_truncated`, `total_matching_row_count`, `warnings`, `precision_limitations`, `data_notice`).
+- **LLM-facing output payload:** Bounded tabular envelope (`evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `columns` with authoritative `duckdb_type` & `json_representation`, `rows` preview, `returned_row_count`, `preview_row_count`, `result_truncated`, `preview_truncated`, `cell_values_truncated`, `total_matching_row_count`, `warnings`, `precision_limitations`, `data_notice`).
 - **Evidence handling:** Defensive snapshot of full `EvidenceRecord` (`operation_type="grouped_aggregation"`).
-- **Error behavior:** `INVALID_TOOL_INPUT`, `UNSUPPORTED_OPERATION`, `RESULT_LIMIT_EXCEEDED`, `QUERY_TIMEOUT`, `BUDGET_EXCEEDED`, `DUPLICATE_CALL_LIMIT`, `SESSION_CLOSED`.
+- **Error behavior:** `INVALID_TOOL_INPUT`, `UNSUPPORTED_OPERATION`, `RESULT_LIMIT_EXCEEDED`, `QUERY_TIMEOUT`, `BUDGET_EXCEEDED`, `PER_TOOL_BUDGET_EXCEEDED`, `DUPLICATE_CALL_LIMIT`, `TIME_BUDGET_EXCEEDED`, `SESSION_CLOSED`.
 - **Examples:** Valid `{"group_by": ["region"], "aggregations": [{"op": "sum", "column": "revenue", "alias": "total_revenue"}], "order_by": [{"column": "total_revenue", "direction": "desc"}], "limit": 10}`; Rejected `{"group_by": [], ...}` (`INVALID_TOOL_INPUT`), case-insensitive alias collision (`UNSUPPORTED_OPERATION`).
 
-### 5.5 Tool 4 — `filtered_descriptive_stats`
-- **LLM-facing description:** `"Compute deterministic descriptive statistics (count, non-null count, null count, min, max, sum, mean, median, stddev, q25, q75) for a single numeric column with optional row filters."`
-- **Input schema (`FilteredDescriptiveStatsInput`):** `column: str = Field(min_length=1, max_length=128)`, `filters: list[ToolFilterInput] | None = Field(default=None, max_length=10)`.
+### 5.5 Tool 4 — `filtered_descriptive_stats` *(Core implemented in Phase 2.4.2; CrewAI adapter planned for 2.4.3)*
+- **LLM-facing description:** `"Compute deterministic descriptive statistics (filtered row count, non-null count, null count, min, max, mean, median, std, q25, q75) for a single numeric column with optional row filters."`
+- **Input schema (`FilteredDescriptiveStatsInput`):** `column: str` (`1..128`), `filters: list[ToolFilterInput] | None = None` (`<= 10`).
 - **Underlying operation:** `datasense.analytics.filtered_descriptive_stats(...) -> DescriptiveStatsSummary`.
-- **LLM-facing output payload:** `status="ok"`, `tool="filtered_descriptive_stats"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `column`, `row_count`, `non_null_count`, `null_count`, `min`, `max`, `sum`, `mean`, `median`, `stddev`, `q25`, `q75` (preserving exact integer/decimal string encodings from `evidence.result` without clipping or float conversion), `warnings`, `precision_limitations`, `data_notice`.
-- **Evidence handling:** Defensive snapshot of `summary.evidence` (`operation_type="descriptive_stats"`).
+- **LLM-facing output payload:** Authoritative `DescriptiveStatsSummary` fields: `status="ok"`, `tool="filtered_descriptive_stats"`, `operation_type="filtered_descriptive_stats"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `column`, `filtered_row_count`, `non_null_count`, `null_count`, `min`, `max`, `mean`, `median`, `std`, `q25`, `q75` (preserving exact integer/decimal string encodings from `evidence.result` without clipping or float conversion), `columns` (`json_representation`), `result_truncated`, `preview_truncated`, `cell_values_truncated`, `warnings`, `precision_limitations`, `data_notice`.
+- **Evidence handling:** Defensive snapshot of `summary.evidence` (`operation_type="filtered_descriptive_stats"`).
 - **Examples:** Valid `{"column": "revenue", "filters": [{"column": "region", "op": "eq", "value": "North"}]}`; Rejected `{"column": "region"}` (`UNSUPPORTED_OPERATION`).
 
-### 5.6 Tool 5 — `pearson_correlation`
-- **LLM-facing description:** `"Compute Pearson correlation coefficient and paired non-null observation count between two numeric columns with optional row filters."`
-- **Input schema (`PearsonCorrelationInput`):** `column_x: str = Field(min_length=1, max_length=128)`, `column_y: str = Field(min_length=1, max_length=128)`, `filters: list[ToolFilterInput] | None = Field(default=None, max_length=10)`.
+### 5.6 Tool 5 — `pearson_correlation` *(Core implemented in Phase 2.4.2; CrewAI adapter planned for 2.4.3)*
+- **LLM-facing description:** `"Compute Pearson correlation coefficient and valid complete non-null pair count between two numeric columns with optional row filters."`
+- **Input schema (`PearsonCorrelationInput`):** `column_x: str` (`1..128`), `column_y: str` (`1..128`), `filters: list[ToolFilterInput] | None = None` (`<= 10`).
 - **Underlying operation:** `datasense.analytics.pearson_correlation(...) -> CorrelationSummary`.
-- **LLM-facing output payload:** `status="ok"`, `tool="pearson_correlation"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `column_x`, `column_y`, `paired_count`, `correlation` (`float | None`), `warnings`, `precision_limitations`, `data_notice`.
+- **LLM-facing output payload:** Authoritative `CorrelationSummary` fields: `status="ok"`, `tool="pearson_correlation"`, `operation_type="pearson_correlation"`, `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `column_x`, `column_y`, `total_row_count`, `valid_pair_count`, `pearson_r` (`float | None`), `available`, `unavailable_reason`, `columns` (`json_representation`), `result_truncated`, `preview_truncated`, `cell_values_truncated`, `warnings`, `precision_limitations`, `data_notice`.
 - **Evidence handling:** Defensive snapshot of `summary.evidence` (`operation_type="pearson_correlation"`).
 - **Examples:** Valid `{"column_x": "units", "column_y": "revenue"}`; Rejected `{"column_x": "region", "column_y": "revenue"}` (`UNSUPPORTED_OPERATION`).
 
-### 5.7 Tool 6 — `execute_validated_sql`
+### 5.7 Tool 6 — `execute_validated_sql` *(Schema-only `ExecuteValidatedSQLInput` in 2.4.2; execution & CrewAI adapter deferred to Phase 2.4.4)*
 - **LLM-facing description:** `"Execute a single read-only DuckDB SELECT query against the registered dataset table when structured tools cannot express the analysis. Must use only SELECT over the active table, allowlisted functions/aggregates, and no CTEs, joins, subqueries, casts, window functions, OFFSET, or comments."`
 - **Input schema (`ExecuteValidatedSQLInput`):** `sql: str = Field(min_length=1, max_length=4000)`.
 - **Underlying operation:** `datasense.validation.execute_validated_sql(session, sql, validation_config=...) -> EvidenceRecord` (always re-validating against a defensive copy of `session.schema` with zero bypass path).
@@ -261,7 +261,7 @@ llm (independent) ┼─── tools ───┘   (Phase 2.4.2 core has ZERO c
 | **Bounds** | Bounded by `max_evidence_records` (provisional default: `12`, matching `max_total_tool_calls`) and `max_total_evidence_bytes` (provisional default: `8 MiB` across all retained records in a run) | Provisional defaults: `max_llm_rows=50`, `max_llm_cell_chars=256` (string cells only), `max_llm_payload_bytes=16,384` UTF-8 bytes |
 
 ### 6.2 Strict Serialization & Evidence-Retention Invariants
-1. **No dangling evidence references (Hard Invariant):** The authoritative store MUST accept and retain the defensive snapshot of `EvidenceRecord` **before** returning a success envelope. If storing fails (e.g., `max_evidence_records` or `max_total_evidence_bytes` exceeded), the tool MUST return a controlled failure (`EVIDENCE_STORE_LIMIT_EXCEEDED`, `retryable=False`) and MUST **never** return a successful response or an `evidence_id` absent from the authoritative store.
+1. **No dangling evidence references & internal-only retention (Hard Invariant):** Authoritative evidence is retained strictly through the internal serialized execution boundary (`_run_serialized_operation`); no public `retain_evidence()` insertion API is exposed. Top-level and nested `EvidenceRecord` models (`QueryResult`, `ResultColumn`, `ExecutionPolicyMetadata`, `ValidationMetadata`, `TypedParameter`) are verified recursively against bypass construction and injected attributes before defensive-snapshot retention. Note that schema validation and dataset fingerprints detect accidental/malformed/cross-dataset objects and do **not** prove authenticity against arbitrary malicious in-process code. If storing fails (`max_evidence_records` or `max_total_evidence_bytes` exceeded), the tool returns `EVIDENCE_STORE_LIMIT_EXCEEDED` with no `evidence_id`. Previously retained evidence remains readable through defensive-copy retrieval APIs even after `context.release()` (while released contexts reject all new execution attempts with `CONTEXT_RELEASED`). Process-control interruptions (`KeyboardInterrupt`, `SystemExit`) propagate without conversion, release the execution lock, retain consumed admitted budget, and increment `interrupted_admitted_attempts` so `successful_responses + failed_admitted_attempts + interrupted_admitted_attempts == admitted_attempts` holds across all exit paths.
 2. **Engine truncation vs. preview truncation kept distinct:** Always report `result_truncated` (from `EvidenceRecord.result.truncated` — DuckDB hit `effective_max_rows`) separately from `preview_truncated` (rows omitted from the LLM preview to satisfy `max_llm_rows` or `max_llm_payload_bytes`) and `cell_values_truncated` (long `VARCHAR` text cells clipped to `max_llm_cell_chars`).
 3. **Exact numeric representation preserved:** Values encoded as `exact_int_string` (`±(2^53 - 1)` safeguard) or `decimal_string` (`Decimal`) MUST remain exact strings — **never clipped by `max_llm_cell_chars` and never converted to floating-point values**.
 4. **Never silently truncate mandatory metadata:** `evidence_id`, `dataset_fingerprint`, `query_fingerprint`, `operation_type`, `columns` (including `value_encoding`), `warnings`, `precision_limitations`, `result_truncated`, `preview_truncated`, and `data_notice` MUST NEVER be silently truncated.
@@ -288,10 +288,11 @@ DataSense explicitly separates five distinct counters and defines which layer en
 - **Failed admitted attempts consume budget:** Once a validated call is admitted and reserves an execution slot, any subsequent `SQLValidationError`, `UnsupportedOperationError`, `QueryTimeoutError`, `ResultLimitExceededError`, or `QueryExecutionError` keeps that slot consumed so repeated failing calls cannot loop indefinitely.
 - **Atomic reservation:** Checking `session.is_closed`, `time.monotonic()` elapsed time, `admitted_calls < max_total_tool_calls`, per-tool admitted cap, `evidence_store` capacity, and canonical duplicate count — and incrementing the reservation counters — MUST occur **atomically inside a single acquisition of the `AnalyticalToolContext` lock** before calling DuckDB.
 - **Canonical duplicate keys:** Derived strictly from **independently validated arguments** (never raw unvalidated dicts), normalizing equivalent supported representations and defaults consistently:
-  - Omitted optional fields and explicit default values normalize identically (e.g., `filters=None` and `filters=[]` both normalize to `[]`; omitted `OrderSpec.direction` normalizes to `"asc"`; omitted `limit` normalizes to the schema default `50`).
-  - Numeric/boolean types preserve strict type tags (`True` != `1`, `1` != `"1"`).
-  - For `execute_validated_sql`, canonicalization normalizes surrounding whitespace (and may normalize via canonical SQL when validated) consistently so trivial whitespace variants do not bypass duplicate detection.
-  - Serialized deterministically via canonical JSON (`sort_keys=True`, `separators=(",", ":")`) paired with `tool_name`.
+  - Omitted optional fields and explicit default values normalize identically (e.g., `filters=None` and `filters=[]` both normalize to `[]`; omitted `OrderSpec.direction` normalizes to `"asc"`; omitted `limit` and `limit=None` normalize to `50`).
+  - Numeric/boolean/temporal types preserve strict type tags (`bool`, `int`, `float` with `-0.0` normalized to `0.0`, `str`, `date`, naive `timestamp`, and `timestamptz` normalized to UTC ISO-8601) so `True`, `1`, `1.0`, `"1"`, `date`, naive `datetime`, and aware `datetime` never collide.
+  - **Intentional column-type-agnostic limitation:** Canonicalization does not inspect DuckDB column types prior to admission; therefore ISO temporal strings (e.g., `"2025-01-15"`) and Python `date`/`datetime` objects — and `int` vs. `float` on `DOUBLE` columns — produce distinct duplicate keys so `VARCHAR` and `BIGINT` strict typing semantics are never weakened.
+  - For `execute_validated_sql`, raw SQL whitespace is NOT collapsed in Phase `2.4.2`; SQL canonicalization belongs to Phase `2.4.4` using the existing SQL validation pipeline.
+  - Serialized deterministically via canonical JSON (`sort_keys=True`, `separators=(",", ":")`) paired with `tool_name` and hashed with SHA-256.
 - **Cooperative monotonic elapsed-time policy:** Elapsed run tool time MUST be measured with `time.monotonic()`. The provisional `max_tool_wall_clock_seconds = 60.0` budget is explicitly a **cooperative admission/execution policy** (blocking new admissions once elapsed time is exceeded and complementing DuckDB's per-query `15.0s` cooperative `connection.interrupt()` timeout), **NOT** a hard OS cancellation guarantee. **`TD-008` OS/process-level isolation remains mandatory in Phase 4 before public or multi-tenant exposure.**
 
 ### 7.3 Provisional Execution Limit Defaults (To Be Calibrated in Phase 5)
@@ -328,8 +329,8 @@ DataSense explicitly separates five distinct counters and defines which layer en
 
 | Sub-Phase | Scope | Exit Criteria |
 |---|---|---|
-| **2.4.1** *(Current — ready for review and commit)* | Architecture and compatibility (interface inventory, isolated offline CrewAI/Gemini probes, clarified architecture & contracts) | Verified probe evidence; clarified [ANALYTICAL_TOOL_DESIGN.md](file:///c:/Users/hp/Desktop/SHAZAM/Datasense/docs/ANALYTICAL_TOOL_DESIGN.md) and aligned docs; clean repo |
-| **2.4.2** | Framework-independent deterministic tool core (`config.py`, `schemas.py`, `context.py`, `serializer.py`, `exceptions.py`, `executors.py`) | Zero `crewai` imports; full offline unit test coverage of strict validation, atomic budgets, canonical duplicates, bounded evidence store, deterministic serializer, and sanitized errors |
+| **2.4.1** *(Completed, committed at `0d14792`)* | Architecture and compatibility (interface inventory, isolated offline CrewAI/Gemini probes, clarified architecture & contracts) | Verified probe evidence; clarified [ANALYTICAL_TOOL_DESIGN.md](file:///c:/Users/hp/Desktop/SHAZAM/Datasense/docs/ANALYTICAL_TOOL_DESIGN.md) and aligned docs; clean repo |
+| **2.4.2** *(Completed, pending developer review and commit)* | Framework-independent deterministic tool core (`config.py`, `schemas.py`, `context.py`, `serializer.py`, `exceptions.py`, `executors.py`, `__init__.py`) | Zero `crewai` imports; `51` dedicated offline unit/concurrency/sanitization/isolation tests passing (`407` total offline tests) |
 | **2.4.3** | Five structured analytical CrewAI adapters (`inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`) and offline integration | Native-path enforcement, ReAct-fallback rejection, cross-thread `AnalyticalSession` check, compaction/allowlist check, framework-error sanitization, and mocked-native-Gemini tests pass offline |
 | **2.4.4** | Validated SQL tool adapter (`execute_validated_sql`) | All `15` `SQLValidationErrorCode`s map cleanly to sanitized `ToolFailure`; adversarial SQL, prompt-injection framing, truncation, and budget tests pass offline |
 | **2.4.5** | Bounded integrated analytical harness and closure (Flow + single analytical Agent/Crew + all 6 tools over synthetic fixtures) | Bounded end-to-end offline investigation verified with authoritative evidence lineage, deterministic ground truth, isolated storage/privacy, and Phase 2.4 closure |

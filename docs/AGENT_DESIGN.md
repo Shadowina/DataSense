@@ -13,7 +13,7 @@ Restrictions: cannot execute SQL; cannot invent columns; must request clarificat
 
 ### 2. Data Analyst
 Goal: execute the validated plan using approved analytical tools and return evidence.
-Tools: narrow `BaseTool` wrappers over `inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`, and `execute_validated_sql` (detailed contracts and dual-channel evidence handling specified in `docs/ANALYTICAL_TOOL_DESIGN.md`; implementation scheduled for Phases `2.4.2`–`2.4.5`).
+Tools: narrow `BaseTool` wrappers over `inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`, and `execute_validated_sql` (framework-independent core for the 5 predefined ops implemented in `backend/src/datasense/tools/` in Phase `2.4.2`; CrewAI `BaseTool` adapters and validated SQL tool scheduled for Phases `2.4.3`–`2.4.5`; see `docs/ANALYTICAL_TOOL_DESIGN.md`).
 Restrictions: no arbitrary Python, no filesystem/network tools, no writes, no unrestricted SQL, no direct `AnalyticalSession` or credential exposure (`PrivateAttr` injection only; tools never create, replace, or close the application-owned session), and native function calling required (no silent ReAct fallback). Tool outputs are authoritative for computed values and returned to the LLM as bounded untrusted-data JSON envelopes while full `EvidenceRecord` defensive snapshots remain in bounded application-owned context.
 
 ### 3. Verification Analyst
