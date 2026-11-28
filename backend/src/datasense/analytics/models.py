@@ -240,9 +240,10 @@ class QueryResult(BaseModel):
     """Bounded, JSON-safe result set returned from an analytical query.
 
     `returned_row_count` is always the exact number of rows in `rows`.
-    `total_matching_row_count` is only populated when the full matching result fit within
-    `max_result_rows` (`truncated=False`); when `truncated=True`, it is explicitly `None`
-    because execution deliberately stops fetching after `max_result_rows + 1` rows.
+    `total_matching_row_count` refers to the executed query's complete result set when it
+    fits within the effective row cap (`truncated=False`) — not necessarily the number of
+    rows matching `WHERE` prior to an explicit SQL `LIMIT` clause. When `truncated=True`,
+    it is explicitly `None` because execution stops fetching after `effective_max_rows + 1`.
     `serialized_bytes` measures the UTF-8 byte length of the serialized `rows` JSON
     payload (after final column-level normalization), not the outer `EvidenceRecord`.
     """
@@ -296,6 +297,7 @@ class ExecutionPolicyMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     duckdb_version: str
+    timezone: str = "UTC"
     memory_limit: str
     threads: int
     max_temp_directory_size: str
@@ -307,6 +309,24 @@ class ExecutionPolicyMetadata(BaseModel):
     python_replacements_disabled: bool
     extensions_disabled: bool
     configuration_locked: bool
+
+
+class ValidationMetadata(BaseModel):
+    """SQL validation policy and scope metadata attached to validated-SQL evidence."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    policy_version: str
+    dialect: str
+    max_sql_length: int = Field(ge=1)
+    max_ast_nodes: int = Field(ge=1)
+    max_ast_depth: int = Field(ge=1)
+    max_selected_expressions: int = Field(ge=1)
+    max_query_limit: int = Field(ge=1)
+    explicit_limit: int | None = Field(default=None, ge=1)
+    effective_max_rows: int = Field(ge=1)
+    referenced_tables: list[str]
+    referenced_columns: list[str]
 
 
 class EvidenceRecord(BaseModel):
@@ -325,6 +345,7 @@ class EvidenceRecord(BaseModel):
     result: QueryResult
     execution_ms: float = Field(ge=0.0)
     policy: ExecutionPolicyMetadata
+    validation: ValidationMetadata | None = None
     warnings: list[str] = Field(default_factory=list)
     precision_limitations: list[str] = Field(default_factory=list)
 

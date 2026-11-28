@@ -26,6 +26,7 @@ from datasense.analytics.models import (
     RegisteredColumn,
     ResultColumn,
     TypedParameter,
+    ValidationMetadata,
 )
 from datasense.analytics.operations import (
     count_rows,
@@ -61,6 +62,7 @@ __all__ = [
     "SessionClosedError",
     "TypedParameter",
     "UnsupportedOperationError",
+    "ValidationMetadata",
     "count_rows",
     "filtered_descriptive_stats",
     "grouped_aggregation",

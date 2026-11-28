@@ -27,7 +27,7 @@ Build in vertical slices. Do not generate the entire application in one coding-a
 
 ---
 
-## Phase 2 — CrewAI and analytical tools *(In Progress — Next: Phase 2.2)*
+## Phase 2 — CrewAI and analytical tools *(In Progress — Next: Phase 2.3)*
 
 ### Phase 2.1 — Analytical execution engine *(Completed, including audit remediation)*
 - Integrated DuckDB (`duckdb==2.0.1`) in an isolated, per-dataset in-memory `AnalyticalSession` (`backend/src/datasense/analytics/`).
@@ -39,15 +39,17 @@ Build in vertical slices. Do not generate the entire application in one coding-a
 - **Verification**: `77` passing tests (`pytest -v`), clean `ruff check .`, clean `ruff format --check .`, and clean `pip check`.
 - **Exit**: Validated CSV datasets load into DuckDB with profile-consistent types and produce deterministic, evidence-backed results on test fixtures. *(Met)*
 
-### Phase 2.2 — SQL safety and validation *(Next)*
-- Integrate SQLGlot using the DuckDB dialect for AST parsing and structural validation.
-- Enforce a single-statement, read-only `SELECT` query policy over approved dataset views/tables and approved SQL functions only.
-- Combine SQLGlot AST checks with the engine-level DuckDB controls established in Phase 2.1 so SQL parsing is never the sole security boundary.
-- Revisit result-memory controls (`TD-007`: incremental byte-budget accounting during fetch) before exposing LLM-generated SQL.
-- Add adversarial SQL and security tests (DDL/DML, multi-statement, `ATTACH`/`COPY`, `read_csv`/`read_parquet`, extension loading, path traversal, unauthorized identifiers).
-- **Exit**: 100% pass rate on the SQL policy and adversarial security test suite.
+### Phase 2.2 — SQL safety and validation *(Completed, including audit remediation — local verification and Git merge pending)*
+- Integrated SQLGlot (`sqlglot==30.35.0`, DuckDB dialect) in a dedicated `backend/src/datasense/validation/` package (`config.py`, `exceptions.py`, `models.py`, `policy.py`, `validator.py`, `__init__.py`), preserving an acyclic `profiling -> analytics -> validation` dependency direction.
+- Implemented fail-closed, positive AST node-class (`ALLOWED_AST_NODE_TYPES`) and per-node argument (`ALLOWED_NODE_ARG_KEYS`) allowlists enforcing single read-only `SELECT` queries over the active registered dataset, bounded complexity/length/`LIMIT` controls, explicit wildcard expansion, paren-normalized duplicate projection detection, strict operand/temporal typing, and 15 stable `SQLValidationErrorCode` values with non-leaking generic error messages.
+- Preserved and hardened Phase 2.1 numerical precision safeguards with bounded compile-time literal folding, conservative derived-integer (`+`, `-`, `*`, `SUM(INT)`) `±2^53` restrictions, corrected `FLOOR`/`CEIL` DuckDB return-type handling, and float64 statistical cancellation notes on `STDDEV`/`STDDEV_SAMP`.
+- Implemented comment-free canonical DuckDB SQL generation (`comments=False`), single-pass non-recursive canonical round-trip validation, and narrow controlled execution (`execute_validated_sql(session, sql)`) bound to a defensive deep copy of `session.schema` with no bypass flag or forged `ValidatedQuery` path.
+- Pinned and verified DuckDB session `TimeZone = 'UTC'` before configuration locking (`ExecutionPolicyMetadata.timezone`), added `ValidationMetadata` (including `explicit_limit`) and `datasense.query.v3` fingerprinting, and mitigated `TD-007` via incremental bounded cursor fetching (`_FETCH_BATCH_SIZE = 64`) with running lower-bound byte checks and post-normalization exact byte enforcement.
+- **Audit & remediation**: An independent read-only audit confirmed 0 Critical, 2 High, 4 Medium, and 2 Low findings (no blocking architectural issues); all 8 findings were remediated and verified with regression tests.
+- **Reported verification**: `255` passing tests (`77` pre-Phase 2.2 + `133` initial Phase 2.2 + `45` remediation regression tests), clean `ruff check .`, clean `ruff format --check .`, and clean `pip check`. Local verification and Git merge from `feature/sql-validation` remain pending.
+- **Exit**: Restrictive SQL validation, canonical round-trip checks, adversarial security/precision suites, and mitigated result-memory controls pass; validated execution remains restricted to controlled internal development use until Phase 4 process isolation (`TD-008`). *(Met, pending local verification and merge)*
 
-### Phase 2.3 — CrewAI and Gemini integration
+### Phase 2.3 — CrewAI and Gemini integration *(Next)*
 - Verify CrewAI and Gemini provider compatibility with the existing Python 3.12 environment and pinned dependencies using current official documentation.
 - Configure Gemini credentials securely via environment variables (never hardcoded or committed).
 - Define typed Pydantic schemas for structured agent outputs.
@@ -80,9 +82,10 @@ Build in vertical slices. Do not generate the entire application in one coding-a
 - Implement FastAPI service with `/api/v1` dataset upload, profiling, analysis, trace, deletion, and health endpoints per `docs/API_SPEC.md`.
 - Implement private local storage adapter (outside public web root) and ownership abstraction.
 - Implement PostgreSQL persistence and Alembic migrations per `docs/DATABASE_SCHEMA.md`.
+- Implement process-level isolation for analytical execution (`TD-008` in `docs/TECHNICAL_DEBT.md`) using dedicated workers with OS-enforced memory, CPU, and wall-clock limits, hard timeout termination, and restricted privileges.
 - Build React + TypeScript frontend: CSV upload, dataset explorer/profile view, analysis workspace, report/chart viewer, and execution trace display.
 - Add asynchronous job handling and status polling once the synchronous vertical slice works.
-- **Exit**: Complete browser-based user journey from CSV upload to verified report and trace backed by PostgreSQL.
+- **Exit**: Complete browser-based user journey from CSV upload to verified report and trace backed by PostgreSQL, with successful process-level isolation and security verification (`TD-008`) required before enabling public or multi-tenant analytical execution.
 
 ---
 
