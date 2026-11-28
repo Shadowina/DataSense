@@ -55,6 +55,8 @@ logs/
 artifacts/
 tmp/
 temp/
+.crewai_storage/
+tests/.crewai-test-storage/
 
 # OS artifacts
 .DS_Store

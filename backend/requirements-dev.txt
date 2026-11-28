@@ -1,8 +1,11 @@
+# Resolved development dependency lockfile for DataSense backend.
+# Source inputs: backend/requirements-dev.in (disjoint dev-only pins aligned with requirements.txt).
+# Verified scope: Windows (win_amd64), Python 3.12.10, pip 26.3 (Linux NOT yet verified).
+# Install (reproduce locked dev env): python -m pip install -r backend/requirements-dev.txt
+# Regenerate lock or roll back: see README.md ("Backend dependency management and rollback").
+
 -r requirements.txt
-colorama==0.4.6
 iniconfig==2.3.1
-packaging==26.4
 pluggy==1.7.0
-Pygments==2.21.0
 pytest==9.2.0
 ruff==0.17.6

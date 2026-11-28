@@ -1,0 +1,8 @@
+# Direct development and verification dependencies for DataSense backend.
+# Kept strictly compatible with backend/requirements.in and backend/requirements.txt.
+# Verified scope: Windows (win_amd64), Python 3.12.10, pip 26.3 (Linux NOT yet verified).
+# See README.md ("Backend dependency management and rollback") for the complete procedure.
+
+-r requirements.in
+pytest==9.2.0
+ruff==0.17.6

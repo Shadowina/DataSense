@@ -1,0 +1,12 @@
+# Direct runtime dependencies for DataSense backend.
+# Verified scope: Windows (win_amd64), Python 3.12.10, pip 26.3 (Linux NOT yet verified).
+# See README.md ("Backend dependency management and rollback") for the complete
+# lockfile reproduction, regeneration, and Git-based rollback procedures.
+
+crewai[google-genai]==1.15.45
+duckdb==2.0.1
+google-genai==1.65.0
+pandas==3.1.1
+pydantic==2.12.5
+python-dotenv==1.2.4
+sqlglot==30.35.0
