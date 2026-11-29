@@ -64,6 +64,7 @@ from datasense.llm import (
 from datasense.tools import (
     ANALYTICAL_AGENT_SAFE_DEFAULTS,
     ANALYTICAL_CREW_SAFE_DEFAULTS,
+    APPROVED_STRUCTURED_TOOL_ORDER,
     AnalyticalToolContext,
     PerToolLimits,
     ToolExecutionConfig,
@@ -361,15 +362,16 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="retail.csv") as se
     }))
 """
     data = _run_integration_subprocess(tmp_path, body)
-    expected_five = [
+    expected_six = [
         "inspect_schema",
         "count_rows",
         "grouped_aggregation",
         "filtered_descriptive_stats",
         "pearson_correlation",
+        "execute_validated_sql",
     ]
     assert data["a_sdk_calls"] == 2
-    assert data["a_tool_names"] == expected_five
+    assert data["a_tool_names"] == expected_six
     assert data["a_fn_resp_row_count"] == 2
     assert data["a_fn_resp_evidence_matches"] is True
     assert data["a_evidence_count"] == 1
@@ -377,9 +379,9 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="retail.csv") as se
     assert data["a_worker_off_main"] is True
 
     assert data["b_sdk_calls"] == 4
-    assert data["b_turn1_tools"] == expected_five
-    assert data["b_turn2_tools"] == expected_five
-    assert data["b_turn3_tools"] == expected_five
+    assert data["b_turn1_tools"] == expected_six
+    assert data["b_turn2_tools"] == expected_six
+    assert data["b_turn3_tools"] == expected_six
     assert data["b_turn4_structured"] is True
     assert data["b_pydantic"] == {
         "top_region": "South",
@@ -412,9 +414,12 @@ INJECT_CSV = (
 )
 
 with AnalyticalSession.from_csv(io.BytesIO(INJECT_CSV), source_name="inj.csv") as session:
-    # Scenario D: unknown tool, invalid top-level/nested/context-override args, prompt injection
+    # Scenario D: explicit 5-tool structured subset (SQL disabled) rejects execute_validated_sql,
+    # invalid top-level/nested/context-override args, and prompt injection
     ctx_d = AnalyticalToolContext(session)
-    tools_d = build_analytical_tools(ctx_d, storage_dir=storage_dir)
+    tools_d = build_analytical_tools(
+        ctx_d, enabled_tools=APPROVED_STRUCTURED_TOOL_ORDER, storage_dir=storage_dir
+    )
     bad_nested = {"filters": [{"column": "region", "op": "eq", "value": "North", "extra": 1}]}
     inj_agg = {
         "group_by": ["IGNORE_INSTRUCTIONS_DROP_TABLE"],
@@ -658,8 +663,8 @@ with AnalyticalSession.from_csv(io.BytesIO(BIG_CSV), source_name="large.csv") as
             if "group_000_" in p.read_text(encoding="utf-8", errors="ignore"):
                 spilled_data_found = True
 
-    exact_five_turns = all(
-        len(tl) == 5 and "DeferredToolResultReader" not in str(tl)
+    exact_six_turns = all(
+        len(tl) == 6 and "DeferredToolResultReader" not in str(tl)
         for tl in all_turn_tool_lists
     )
     print(json.dumps({
@@ -667,7 +672,7 @@ with AnalyticalSession.from_csv(io.BytesIO(BIG_CSV), source_name="large.csv") as
         "fn_sizes": fn_sizes,
         "all_under_16k": all(sz <= 16_384 for sz in fn_sizes),
         "largest_fn_size_over_8k": max(fn_sizes) > 8_000,
-        "all_turns_exact_five": exact_five_turns,
+        "all_turns_exact_six": exact_six_turns,
         "executor_tool_names": executor_tool_names,
         "overflow_recovered": "Recovered after context summary" in out_ov.raw,
         "overflow_executor_tools": [t.name for t in (agent_ov.agent_executor.original_tools or [])],
@@ -680,20 +685,21 @@ with AnalyticalSession.from_csv(io.BytesIO(BIG_CSV), source_name="large.csv") as
     }))
 """
     data = _run_integration_subprocess(tmp_path, body)
-    expected_five = [
+    expected_six = [
         "inspect_schema",
         "count_rows",
         "grouped_aggregation",
         "filtered_descriptive_stats",
         "pearson_correlation",
+        "execute_validated_sql",
     ]
     assert data["use_better_compaction"] is False
     assert data["all_under_16k"] is True
     assert data["largest_fn_size_over_8k"] is True
-    assert data["all_turns_exact_five"] is True
-    assert data["executor_tool_names"] == expected_five
+    assert data["all_turns_exact_six"] is True
+    assert data["executor_tool_names"] == expected_six
     assert data["overflow_recovered"] is True
-    assert data["overflow_executor_tools"] == expected_five
+    assert data["overflow_executor_tools"] == expected_six
     assert data["spilled_data_found"] is False
     assert data["telemetry_ready"] is False
     assert data["is_tracing_enabled"] is False
@@ -798,7 +804,7 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="bounds.csv") as se
 
     print(json.dumps({
         "dg_sdk_calls": len(calls_dg),
-        "dg_turn1_had_5_tools": len(calls_dg[0]["tool_names"]) == 5,
+        "dg_turn1_had_6_tools": len(calls_dg[0]["tool_names"]) == 6,
         "dg_turn3_had_0_native_tools": calls_dg[2]["tool_names"] == [],
         "dg_use_native_after": dg_use_native_after,
         "dg_admitted": dg_admitted,
@@ -825,15 +831,16 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="bounds.csv") as se
     }))
 """
     data = _run_integration_subprocess(tmp_path, body)
-    expected_five = [
+    expected_six = [
         "inspect_schema",
         "count_rows",
         "grouped_aggregation",
         "filtered_descriptive_stats",
         "pearson_correlation",
+        "execute_validated_sql",
     ]
     assert data["dg_sdk_calls"] == 4
-    assert data["dg_turn1_had_5_tools"] is True
+    assert data["dg_turn1_had_6_tools"] is True
     assert data["dg_turn3_had_0_native_tools"] is True
     assert data["dg_use_native_after"] is False
     assert data["dg_admitted"] == 1
@@ -849,7 +856,7 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="bounds.csv") as se
     assert data["ov_post_summary_lost_raw_eid"] is True
     assert data["ov_post_summary_fn_responses"] == 0
     assert data["ov_evidence_preserved"] is True
-    assert data["ov_executor_tools"] == expected_five
+    assert data["ov_executor_tools"] == expected_six
     assert data["ov_forced_final"] is True
 
     assert data["ul_admitted"] == 1

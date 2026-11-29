@@ -1,12 +1,13 @@
-"""Framework-neutral deterministic execution boundary for predefined analytical tools (Phase 2.4.2).
+"""Framework-neutral deterministic execution boundary for approved tools (Phases 2.4.2–2.4.4).
 
 Design guarantees:
 - Zero CrewAI imports.
-- Dispatches strictly the five predefined deterministic operations from `datasense.analytics`:
+- Dispatches strictly the six approved deterministic operations:
   `inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`,
-  and `pearson_correlation`.
-- Does NOT expose `execute_validated_sql` (deferred to Phase 2.4.4), unrestricted SQL,
-  raw DuckDB connections, arbitrary callables, or arbitrary Python execution.
+  `pearson_correlation` (from `datasense.analytics`), and `execute_validated_sql`
+  (from `datasense.validation`, preserving Phase 2.2 read-only SQL policy and precision checks).
+- Does NOT expose unrestricted SQL, private `_execute_trusted_sql`, raw DuckDB connections,
+  arbitrary callables, or arbitrary Python execution.
 - Independently validates every argument payload before admitting execution.
 - Returns sanitized `ToolExecutionResult` objects with clean error codes and fixed public
   messages; never propagates raw exception text, paths, SQL literals, or credentials, and
@@ -15,7 +16,7 @@ Design guarantees:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pydantic import BaseModel
@@ -35,7 +36,7 @@ from datasense.analytics.operations import (
 )
 from datasense.analytics.session import AnalyticalSession
 from datasense.tools.config import (
-    PREDEFINED_ANALYTICAL_TOOLS,
+    APPROVED_ANALYTICAL_TOOLS,
     AnalyticalToolName,
     ToolExecutionConfig,
 )
@@ -48,6 +49,7 @@ from datasense.tools.exceptions import (
 )
 from datasense.tools.schemas import (
     CountRowsInput,
+    ExecuteValidatedSQLInput,
     FilteredDescriptiveStatsInput,
     GroupedAggregationInput,
     InspectSchemaInput,
@@ -55,6 +57,7 @@ from datasense.tools.schemas import (
     ToolErrorResult,
     ToolExecutionResult,
     build_canonical_request_key,
+    build_canonical_sql_request_key,
     validate_tool_arguments,
 )
 from datasense.tools.serializer import (
@@ -65,6 +68,7 @@ from datasense.tools.serializer import (
     serialize_inspect_schema_result,
     serialize_tabular_evidence_result,
 )
+from datasense.validation import SQLValidationError, execute_validated_sql, validate_sql
 
 
 def _build_error_execution_result(
@@ -93,17 +97,17 @@ def _build_error_execution_result(
     )
 
 
-def _resolve_predefined_tool_name(
+def _resolve_approved_tool_name(
     tool_name: str | AnalyticalToolName,
 ) -> AnalyticalToolName | None:
     if isinstance(tool_name, AnalyticalToolName):
-        return tool_name if tool_name in PREDEFINED_ANALYTICAL_TOOLS else None
+        return tool_name if tool_name in APPROVED_ANALYTICAL_TOOLS else None
     if isinstance(tool_name, str):
         try:
             candidate = AnalyticalToolName(tool_name)
         except ValueError:
             return None
-        return candidate if candidate in PREDEFINED_ANALYTICAL_TOOLS else None
+        return candidate if candidate in APPROVED_ANALYTICAL_TOOLS else None
     return None
 
 
@@ -112,7 +116,7 @@ def execute_analytical_tool(
     tool_name: str | AnalyticalToolName,
     arguments: Mapping[str, Any] | BaseModel | None = None,
 ) -> ToolExecutionResult:
-    """Execute one approved predefined analytical operation through the deterministic core.
+    """Execute one approved analytical operation through the deterministic core.
 
     Parameters are explicitly typed and validated; positional variadic arguments and arbitrary
     callables are not accepted.
@@ -121,7 +125,7 @@ def execute_analytical_tool(
         raise ToolSessionError("context must be an AnalyticalToolContext instance.")
 
     max_payload_bytes = context.config.max_llm_payload_bytes
-    resolved_tool = _resolve_predefined_tool_name(tool_name)
+    resolved_tool = _resolve_approved_tool_name(tool_name)
     if resolved_tool is None:
         context._record_pre_admission_rejection(
             tool="unknown",
@@ -149,6 +153,23 @@ def execute_analytical_tool(
             max_payload_bytes=max_payload_bytes,
         )
 
+    canonical_key_fn: Callable[[AnalyticalSession], str] | None = None
+    if isinstance(validated_input, ExecuteValidatedSQLInput):
+
+        def _resolve_sql_canonical_key(session: AnalyticalSession) -> str:
+            try:
+                validated = validate_sql(
+                    validated_input.sql,
+                    session.schema,
+                    max_result_rows=session.config.max_result_rows,
+                    max_result_columns=session.config.max_result_columns,
+                )
+                return build_canonical_sql_request_key(canonical_sql=validated.approved_sql)
+            except SQLValidationError:
+                return build_canonical_sql_request_key(raw_sql=validated_input.sql)
+
+        canonical_key_fn = _resolve_sql_canonical_key
+
     def _run_op(session: AnalyticalSession) -> tuple[EvidenceRecord, Any]:
         if isinstance(validated_input, InspectSchemaInput):
             schema, evidence = inspect_schema(session)
@@ -175,6 +196,9 @@ def execute_analytical_tool(
                 filters=validated_input.to_filter_specs(),
             )
             return summary.evidence, summary
+        if isinstance(validated_input, ExecuteValidatedSQLInput):
+            evidence = execute_validated_sql(session, validated_input.sql)
+            return evidence, None
         raise ValueError("Unsupported validated analytical tool input.")
 
     def _serialize_op(
@@ -190,7 +214,10 @@ def execute_analytical_tool(
             return serialize_count_rows_result(
                 count_val, filter_count=filter_count, evidence=evidence, config=cfg
             )
-        if resolved_tool is AnalyticalToolName.GROUPED_AGGREGATION:
+        if resolved_tool in (
+            AnalyticalToolName.GROUPED_AGGREGATION,
+            AnalyticalToolName.EXECUTE_VALIDATED_SQL,
+        ):
             return serialize_tabular_evidence_result(resolved_tool, evidence, cfg)
         if resolved_tool is AnalyticalToolName.FILTERED_DESCRIPTIVE_STATS:
             assert isinstance(aux, DescriptiveStatsSummary)
@@ -210,6 +237,7 @@ def execute_analytical_tool(
                 canonical_key=canonical_key,
                 operation_fn=_run_op,
                 serialize_fn=_serialize_op,
+                canonical_key_fn=canonical_key_fn,
             )
         )
     except Exception as exc:
@@ -281,3 +309,12 @@ def run_pearson_correlation(
 ) -> ToolExecutionResult:
     """Execute pearson_correlation through the deterministic tool boundary."""
     return execute_analytical_tool(context, AnalyticalToolName.PEARSON_CORRELATION, arguments)
+
+
+def run_execute_validated_sql(
+    context: AnalyticalToolContext,
+    *,
+    arguments: Mapping[str, Any] | ExecuteValidatedSQLInput,
+) -> ToolExecutionResult:
+    """Execute execute_validated_sql through the deterministic tool boundary."""
+    return execute_analytical_tool(context, AnalyticalToolName.EXECUTE_VALIDATED_SQL, arguments)

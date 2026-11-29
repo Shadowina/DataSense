@@ -229,7 +229,7 @@ def serialize_tabular_evidence_result(
         preview_truncated: bool,
         cell_values_truncated: bool,
     ) -> dict[str, Any]:
-        return {
+        envelope: dict[str, Any] = {
             "status": "ok",
             "tool": tool_name.value,
             "operation_type": evidence.operation_type,
@@ -248,6 +248,13 @@ def serialize_tabular_evidence_result(
             "precision_limitations": list(evidence.precision_limitations),
             "data_notice": UNTRUSTED_DATA_NOTICE,
         }
+        if (
+            tool_name is AnalyticalToolName.EXECUTE_VALIDATED_SQL
+            and evidence.validation is not None
+        ):
+            envelope["executed_sql"] = evidence.executed_query
+            envelope["explicit_limit"] = evidence.validation.explicit_limit
+        return envelope
 
     # Verify mandatory empty-rows envelope fits BEFORE considering any data rows.
     initial_preview_truncated = result.returned_row_count > 0

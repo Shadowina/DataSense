@@ -287,7 +287,7 @@ def test_concurrent_release_waits_for_inflight_execution_and_blocks_overlap() ->
         assert run_count_rows(ctx_b).status == "ok"
 
 
-def test_unknown_tool_and_sql_tool_rejected_without_execution() -> None:
+def test_unknown_tool_rejected_and_validated_sql_dispatched() -> None:
     with AnalyticalSession.from_csv(io.BytesIO(SAMPLE_CSV), source_name="sales.csv") as session:
         ctx = AnalyticalToolContext(session)
 
@@ -295,18 +295,26 @@ def test_unknown_tool_and_sql_tool_rejected_without_execution() -> None:
         assert r1.status == "error"
         assert r1.error is not None and r1.error.error_code == ToolErrorCode.UNKNOWN_TOOL
 
-        # execute_validated_sql is intentionally not dispatched in Phase 2.4.2.
+        r_unknown = execute_analytical_tool(ctx, "run_python", {"code": "1+1"})
+        assert r_unknown.status == "error"
+        assert (
+            r_unknown.error is not None and r_unknown.error.error_code == ToolErrorCode.UNKNOWN_TOOL
+        )
+
+        # execute_validated_sql is dispatched through the deterministic core (Phase 2.4.4).
         r2 = execute_analytical_tool(
             ctx,
             AnalyticalToolName.EXECUTE_VALIDATED_SQL,
-            {"sql": "SELECT COUNT(*) FROM dataset"},
+            {"sql": "SELECT COUNT(*) AS n FROM dataset"},
         )
-        assert r2.status == "error"
-        assert r2.error is not None and r2.error.error_code == ToolErrorCode.UNKNOWN_TOOL
+        assert r2.status == "ok"
+        assert r2.evidence_id is not None
+        assert r2.payload["rows"] == [{"n": 5}]
 
         counters = ctx.get_counters()
         assert counters.unknown_tool_requests == 2
-        assert counters.admitted_attempts == 0
+        assert counters.admitted_attempts == 1
+        assert counters.admitted_attempts_by_tool["execute_validated_sql"] == 1
 
 
 def test_budgets_duplicates_failed_attempts_time_limit_and_bounded_audit_log() -> None:

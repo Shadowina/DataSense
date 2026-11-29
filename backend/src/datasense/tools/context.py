@@ -329,7 +329,8 @@ class AnalyticalToolContext:
         *,
         tool_name: AnalyticalToolName,
         canonical_key: str,
-    ) -> None:
+        canonical_key_fn: Callable[[AnalyticalSession], str] | None = None,
+    ) -> str:
         """Atomically check release, session, time, budgets, and duplicates, then reserve."""
         self._validated_requests_received += 1
 
@@ -385,21 +386,36 @@ class AnalyticalToolContext:
             )
             raise ToolBudgetExceededError(ToolErrorCode.PER_TOOL_BUDGET_EXCEEDED)
 
-        seen_count = self._canonical_call_counts.get(canonical_key, 0)
+        if canonical_key_fn is not None:
+            effective_key = canonical_key_fn(self._session)
+            if self._elapsed_seconds_locked() >= self._config.max_tool_wall_clock_seconds:
+                self._time_budget_rejections += 1
+                self._append_audit_locked(
+                    tool=tool_name.value,
+                    outcome="rejected_time_budget",
+                    error_code=ToolErrorCode.TIME_BUDGET_EXCEEDED,
+                    canonical_key_hash=effective_key,
+                )
+                raise ToolBudgetExceededError(ToolErrorCode.TIME_BUDGET_EXCEEDED)
+        else:
+            effective_key = canonical_key
+
+        seen_count = self._canonical_call_counts.get(effective_key, 0)
         if seen_count >= self._config.max_identical_calls:
             self._duplicate_rejections += 1
             self._append_audit_locked(
                 tool=tool_name.value,
                 outcome="rejected_duplicate",
                 error_code=ToolErrorCode.DUPLICATE_CALL_LIMIT,
-                canonical_key_hash=canonical_key,
+                canonical_key_hash=effective_key,
             )
             raise ToolBudgetExceededError(ToolErrorCode.DUPLICATE_CALL_LIMIT)
 
         # Atomic reservation: failed admitted attempts keep their reserved budget consumed.
         self._admitted_attempts += 1
         self._admitted_by_tool[tool_name.value] += 1
-        self._canonical_call_counts[canonical_key] = seen_count + 1
+        self._canonical_call_counts[effective_key] = seen_count + 1
+        return effective_key
 
     @staticmethod
     def _verify_exact_model_node(obj: Any, expected_cls: type[BaseModel]) -> dict[str, Any]:
@@ -518,6 +534,7 @@ class AnalyticalToolContext:
         serialize_fn: Callable[
             [EvidenceRecord, Any, ToolExecutionConfig], tuple[dict[str, Any], str, int]
         ],
+        canonical_key_fn: Callable[[AnalyticalSession], str] | None = None,
     ) -> tuple[EvidenceRecord, dict[str, Any], str, int]:
         """Internal top-level locked execution sequence used by datasense.tools.executors.
 
@@ -528,7 +545,11 @@ class AnalyticalToolContext:
         `interrupted_admitted_attempts` so counter conservation holds across all exit paths.
         """
         with self._lock:
-            self._admit_and_reserve_locked(tool_name=tool_name, canonical_key=canonical_key)
+            effective_key = self._admit_and_reserve_locked(
+                tool_name=tool_name,
+                canonical_key=canonical_key,
+                canonical_key_fn=canonical_key_fn,
+            )
 
             accounted = False
             try:
@@ -544,7 +565,7 @@ class AnalyticalToolContext:
                         tool=tool_name.value,
                         outcome="failed_execution",
                         error_code=code,
-                        canonical_key_hash=canonical_key,
+                        canonical_key_hash=effective_key,
                     )
                     raise
 
@@ -559,7 +580,7 @@ class AnalyticalToolContext:
                         tool=tool_name.value,
                         outcome="failed_evidence_store",
                         error_code=exc.error_code,
-                        canonical_key_hash=canonical_key,
+                        canonical_key_hash=effective_key,
                     )
                     raise
 
@@ -582,7 +603,7 @@ class AnalyticalToolContext:
                         tool=tool_name.value,
                         outcome="failed_serialization",
                         error_code=code,
-                        canonical_key_hash=canonical_key,
+                        canonical_key_hash=effective_key,
                     )
                     raise
 
@@ -597,7 +618,7 @@ class AnalyticalToolContext:
                         tool=tool_name.value,
                         outcome="failed_evidence_store",
                         error_code=exc.error_code,
-                        canonical_key_hash=canonical_key,
+                        canonical_key_hash=effective_key,
                     )
                     raise
 
@@ -607,7 +628,7 @@ class AnalyticalToolContext:
                     tool=tool_name.value,
                     outcome="success",
                     evidence_id=stored.evidence_id,
-                    canonical_key_hash=canonical_key,
+                    canonical_key_hash=effective_key,
                 )
                 return stored.model_copy(deep=True), payload, serialized_json, serialized_bytes
             finally:
@@ -617,7 +638,7 @@ class AnalyticalToolContext:
                         tool=tool_name.value,
                         outcome="interrupted_execution",
                         error_code=None,
-                        canonical_key_hash=canonical_key,
+                        canonical_key_hash=effective_key,
                     )
 
     def has_evidence(self, evidence_id: str) -> bool:

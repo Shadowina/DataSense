@@ -48,8 +48,47 @@ class ToolErrorCode(StrEnum):
     RESULT_LIMIT_EXCEEDED = "RESULT_LIMIT_EXCEEDED"
     QUERY_EXECUTION_ERROR = "QUERY_EXECUTION_ERROR"
     DATASET_REGISTRATION_ERROR = "DATASET_REGISTRATION_ERROR"
+    # Specific stable SQL policy codes (1-to-1 with SQLValidationErrorCode, Phase 2.4.4)
+    EMPTY_SQL = "EMPTY_SQL"
+    SQL_TOO_LONG = "SQL_TOO_LONG"
+    SQL_PARSE_ERROR = "SQL_PARSE_ERROR"
+    MULTIPLE_STATEMENTS = "MULTIPLE_STATEMENTS"
+    UNSUPPORTED_STATEMENT = "UNSUPPORTED_STATEMENT"
+    UNSUPPORTED_SQL_CONSTRUCT = "UNSUPPORTED_SQL_CONSTRUCT"
+    UNAUTHORIZED_TABLE = "UNAUTHORIZED_TABLE"
+    UNAUTHORIZED_COLUMN = "UNAUTHORIZED_COLUMN"
+    UNSUPPORTED_FUNCTION = "UNSUPPORTED_FUNCTION"
+    COMPLEXITY_LIMIT_EXCEEDED = "COMPLEXITY_LIMIT_EXCEEDED"
+    SQL_LIMIT_EXCEEDED = "SQL_LIMIT_EXCEEDED"
+    TYPE_MISMATCH = "TYPE_MISMATCH"
+    PRECISION_POLICY_VIOLATION = "PRECISION_POLICY_VIOLATION"
+    ALIAS_COLLISION = "ALIAS_COLLISION"
+    INVALID_ALIAS = "INVALID_ALIAS"
     SQL_VALIDATION_ERROR = "SQL_VALIDATION_ERROR"
     INTERNAL_TOOL_ERROR = "INTERNAL_TOOL_ERROR"
+
+
+_SQL_VALIDATION_CODE_MAP: dict[SQLValidationErrorCode, ToolErrorCode] = {
+    SQLValidationErrorCode.EMPTY_SQL: ToolErrorCode.EMPTY_SQL,
+    SQLValidationErrorCode.SQL_TOO_LONG: ToolErrorCode.SQL_TOO_LONG,
+    SQLValidationErrorCode.SQL_PARSE_ERROR: ToolErrorCode.SQL_PARSE_ERROR,
+    SQLValidationErrorCode.MULTIPLE_STATEMENTS: ToolErrorCode.MULTIPLE_STATEMENTS,
+    SQLValidationErrorCode.UNSUPPORTED_STATEMENT: ToolErrorCode.UNSUPPORTED_STATEMENT,
+    SQLValidationErrorCode.UNSUPPORTED_SQL_CONSTRUCT: ToolErrorCode.UNSUPPORTED_SQL_CONSTRUCT,
+    SQLValidationErrorCode.UNAUTHORIZED_TABLE: ToolErrorCode.UNAUTHORIZED_TABLE,
+    SQLValidationErrorCode.UNAUTHORIZED_COLUMN: ToolErrorCode.UNAUTHORIZED_COLUMN,
+    SQLValidationErrorCode.UNSUPPORTED_FUNCTION: ToolErrorCode.UNSUPPORTED_FUNCTION,
+    SQLValidationErrorCode.COMPLEXITY_LIMIT_EXCEEDED: ToolErrorCode.COMPLEXITY_LIMIT_EXCEEDED,
+    SQLValidationErrorCode.SQL_LIMIT_EXCEEDED: ToolErrorCode.SQL_LIMIT_EXCEEDED,
+    SQLValidationErrorCode.TYPE_MISMATCH: ToolErrorCode.TYPE_MISMATCH,
+    SQLValidationErrorCode.PRECISION_POLICY_VIOLATION: ToolErrorCode.PRECISION_POLICY_VIOLATION,
+    SQLValidationErrorCode.ALIAS_COLLISION: ToolErrorCode.ALIAS_COLLISION,
+    SQLValidationErrorCode.INVALID_ALIAS: ToolErrorCode.INVALID_ALIAS,
+}
+
+SQL_VALIDATION_TOOL_ERROR_CODES: frozenset[ToolErrorCode] = frozenset(
+    _SQL_VALIDATION_CODE_MAP.values()
+)
 
 
 # Fixed canonical public messages and retryability policy keyed strictly by ToolErrorCode.
@@ -117,6 +156,66 @@ _CANONICAL_ERROR_POLICY: dict[ToolErrorCode, tuple[str, bool]] = {
     ToolErrorCode.DATASET_REGISTRATION_ERROR: (
         "Analytical dataset registration state is invalid.",
         False,
+    ),
+    ToolErrorCode.EMPTY_SQL: (
+        "Candidate SQL query is empty or blank.",
+        True,
+    ),
+    ToolErrorCode.SQL_TOO_LONG: (
+        "Candidate SQL exceeds the configured maximum length.",
+        True,
+    ),
+    ToolErrorCode.SQL_PARSE_ERROR: (
+        "Candidate SQL could not be parsed as valid DuckDB SELECT syntax.",
+        True,
+    ),
+    ToolErrorCode.MULTIPLE_STATEMENTS: (
+        "Only a single read-only SELECT statement is permitted.",
+        False,
+    ),
+    ToolErrorCode.UNSUPPORTED_STATEMENT: (
+        "Only read-only SELECT queries are permitted against the active dataset.",
+        False,
+    ),
+    ToolErrorCode.UNSUPPORTED_SQL_CONSTRUCT: (
+        "Candidate SQL uses an unsupported clause, expression, or query structure.",
+        True,
+    ),
+    ToolErrorCode.UNAUTHORIZED_TABLE: (
+        "Candidate SQL may reference only the active registered dataset table.",
+        False,
+    ),
+    ToolErrorCode.UNAUTHORIZED_COLUMN: (
+        "Candidate SQL references a column not present in the active dataset schema.",
+        True,
+    ),
+    ToolErrorCode.UNSUPPORTED_FUNCTION: (
+        "Candidate SQL invokes a function outside the approved read-only allowlist.",
+        True,
+    ),
+    ToolErrorCode.COMPLEXITY_LIMIT_EXCEEDED: (
+        "Candidate SQL exceeds configured AST complexity, depth, or clause limits.",
+        True,
+    ),
+    ToolErrorCode.SQL_LIMIT_EXCEEDED: (
+        "Candidate SQL LIMIT clause is invalid or exceeds the configured maximum.",
+        True,
+    ),
+    ToolErrorCode.TYPE_MISMATCH: (
+        "Candidate SQL contains incompatible column or literal types.",
+        True,
+    ),
+    ToolErrorCode.PRECISION_POLICY_VIOLATION: (
+        "Candidate SQL violates numerical precision safeguards for large or derived integers.",
+        True,
+    ),
+    ToolErrorCode.ALIAS_COLLISION: (
+        "Candidate SQL produces duplicate or case-conflicting output column names.",
+        True,
+    ),
+    ToolErrorCode.INVALID_ALIAS: (
+        "Candidate SQL contains an invalid or disallowed output alias.",
+        True,
     ),
     ToolErrorCode.SQL_VALIDATION_ERROR: (
         "Candidate SQL failed read-only safety or schema validation.",
@@ -209,7 +308,7 @@ def classify_analytical_exception(exc: Exception) -> ToolErrorCode:
         return ToolErrorCode.SESSION_CLOSED
     if isinstance(exc, SQLValidationError):
         if isinstance(exc.error_code, SQLValidationErrorCode):
-            return ToolErrorCode.SQL_VALIDATION_ERROR
+            return _SQL_VALIDATION_CODE_MAP.get(exc.error_code, ToolErrorCode.SQL_VALIDATION_ERROR)
         return ToolErrorCode.SQL_VALIDATION_ERROR
     if isinstance(exc, UnsupportedOperationError):
         return ToolErrorCode.UNSUPPORTED_OPERATION

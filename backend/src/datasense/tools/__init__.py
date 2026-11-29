@@ -1,15 +1,16 @@
-"""Deterministic analytical tool core (Phase 2.4.2) and lazy CrewAI adapters (Phase 2.4.3).
+"""Deterministic analytical tool core (Phase 2.4.2) and lazy CrewAI adapters (Phases 2.4.3–2.4.4).
 
 Importing this package MUST NOT import CrewAI, initialize CrewAI runtime storage, read
 credentials, or initiate network requests. CrewAI BaseTool adapters in `analytical_tools.py`
-import CrewAI lazily only after `initialize_crewai_runtime()` runs; validated SQL execution
-and its CrewAI adapter remain deferred to Phase 2.4.4.
+import CrewAI lazily only after `initialize_crewai_runtime()` runs, exposing the five structured
+predefined tools and the validated read-only SQL tool (`execute_validated_sql`).
 """
 
 from datasense.tools.analytical_tools import (
     ANALYTICAL_AGENT_SAFE_DEFAULTS,
     ANALYTICAL_CREW_SAFE_DEFAULTS,
     ANALYTICAL_TOOL_DESCRIPTIONS,
+    APPROVED_ANALYTICAL_TOOL_ORDER,
     APPROVED_STRUCTURED_TOOL_ORDER,
     NATIVE_TOOL_CALLING_REQUIRED_CODE,
     build_analytical_tools,
@@ -17,6 +18,7 @@ from datasense.tools.analytical_tools import (
     validate_native_tool_calling_llm,
 )
 from datasense.tools.config import (
+    APPROVED_ANALYTICAL_TOOLS,
     DEFAULT_MAX_AUDIT_RECORDS,
     DEFAULT_MAX_EVIDENCE_RECORDS,
     DEFAULT_MAX_IDENTICAL_CALLS,
@@ -37,6 +39,7 @@ from datasense.tools.context import (
     ToolBudgetCounters,
 )
 from datasense.tools.exceptions import (
+    SQL_VALIDATION_TOOL_ERROR_CODES,
     ToolBudgetExceededError,
     ToolConfigurationError,
     ToolCoreError,
@@ -50,6 +53,7 @@ from datasense.tools.exceptions import (
 from datasense.tools.executors import (
     execute_analytical_tool,
     run_count_rows,
+    run_execute_validated_sql,
     run_filtered_descriptive_stats,
     run_grouped_aggregation,
     run_inspect_schema,
@@ -70,6 +74,7 @@ from datasense.tools.schemas import (
     ToolFilterInput,
     ToolOrderInput,
     build_canonical_request_key,
+    build_canonical_sql_request_key,
     canonicalize_tool_arguments,
     validate_tool_arguments,
 )
@@ -88,6 +93,8 @@ __all__ = [
     "ANALYTICAL_AGENT_SAFE_DEFAULTS",
     "ANALYTICAL_CREW_SAFE_DEFAULTS",
     "ANALYTICAL_TOOL_DESCRIPTIONS",
+    "APPROVED_ANALYTICAL_TOOLS",
+    "APPROVED_ANALYTICAL_TOOL_ORDER",
     "APPROVED_STRUCTURED_TOOL_ORDER",
     "AnalyticalToolContext",
     "AnalyticalToolName",
@@ -109,6 +116,7 @@ __all__ = [
     "PREDEFINED_ANALYTICAL_TOOLS",
     "PearsonCorrelationInput",
     "PerToolLimits",
+    "SQL_VALIDATION_TOOL_ERROR_CODES",
     "TOOL_INPUT_SCHEMAS",
     "ToolAggregationInput",
     "ToolAuditRecord",
@@ -128,6 +136,7 @@ __all__ = [
     "UNTRUSTED_DATA_NOTICE",
     "build_analytical_tools",
     "build_canonical_request_key",
+    "build_canonical_sql_request_key",
     "canonical_json_dumps",
     "canonicalize_tool_arguments",
     "classify_analytical_exception",
@@ -135,6 +144,7 @@ __all__ = [
     "get_analytical_tool_classes",
     "get_canonical_error_policy",
     "run_count_rows",
+    "run_execute_validated_sql",
     "run_filtered_descriptive_stats",
     "run_grouped_aggregation",
     "run_inspect_schema",

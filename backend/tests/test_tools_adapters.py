@@ -8,7 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from datasense.tools import ANALYTICAL_TOOL_DESCRIPTIONS, APPROVED_STRUCTURED_TOOL_ORDER
+from datasense.tools import (
+    ANALYTICAL_TOOL_DESCRIPTIONS,
+    APPROVED_ANALYTICAL_TOOL_ORDER,
+    APPROVED_STRUCTURED_TOOL_ORDER,
+)
 
 
 def _run_isolated_python(tmp_path: Path, code: str, *, timeout: int = 45) -> dict[str, object]:
@@ -48,15 +52,23 @@ def _run_isolated_python(tmp_path: Path, code: str, *, timeout: int = 45) -> dic
 
 def test_tool_descriptions_are_safe_accurate_and_bounded() -> None:
     assert len(APPROVED_STRUCTURED_TOOL_ORDER) == 5
-    assert set(ANALYTICAL_TOOL_DESCRIPTIONS.keys()) == set(APPROVED_STRUCTURED_TOOL_ORDER)
+    assert len(APPROVED_ANALYTICAL_TOOL_ORDER) == 6
+    assert set(ANALYTICAL_TOOL_DESCRIPTIONS.keys()) == set(APPROVED_ANALYTICAL_TOOL_ORDER)
     for tool_name, desc in ANALYTICAL_TOOL_DESCRIPTIONS.items():
         lowered = desc.lower()
-        assert "execute_validated_sql" not in lowered
         assert "arbitrary sql" not in lowered
         assert "python" not in lowered
         assert "filesystem" not in lowered
         assert "network" not in lowered
         assert "api_key" not in lowered
+        if tool_name.value == "execute_validated_sql":
+            assert "read-only" in lowered
+            assert "select" in lowered
+            assert "prefer structured tools" in lowered
+            assert "rejected" in lowered
+            assert "result_truncated" in lowered
+        else:
+            assert "execute_validated_sql" not in lowered
         if tool_name.value == "pearson_correlation":
             assert "does not prove causation" in lowered
         if tool_name.value == "grouped_aggregation":
@@ -74,6 +86,7 @@ from datasense.analytics import AnalyticalSession
 from datasense.llm.runtime import get_crewai_runtime_state
 from datasense.tools import (
     AnalyticalToolContext,
+    ToolConfigurationError,
     ToolSessionError,
     build_analytical_tools,
 )
@@ -86,6 +99,12 @@ except ToolSessionError as exc:
 
 with AnalyticalSession.from_csv(io.BytesIO(b"a,b\\n1,2\\n"), source_name="t.csv") as s:
     ctx = AnalyticalToolContext(s)
+    # Invalid enabled_tools allowlists must fail BEFORE importing CrewAI
+    for bad_allowlist in ([], "count_rows", ["unknown_tool"], ["count_rows", "count_rows"]):
+        try:
+            build_analytical_tools(ctx, enabled_tools=bad_allowlist)  # type: ignore[arg-type]
+        except ToolConfigurationError as exc:
+            errors.append(exc.code)
     ctx.release()
     try:
         build_analytical_tools(ctx)
@@ -109,7 +128,15 @@ print(json.dumps({
 }))
 """
     data = _run_isolated_python(tmp_path, code)
-    assert data["errors"] == ["TOOL_SESSION_ERROR", "TOOL_SESSION_ERROR", "TOOL_SESSION_ERROR"]
+    assert data["errors"] == [
+        "TOOL_SESSION_ERROR",
+        "TOOL_CONFIGURATION_ERROR",
+        "TOOL_CONFIGURATION_ERROR",
+        "TOOL_CONFIGURATION_ERROR",
+        "TOOL_CONFIGURATION_ERROR",
+        "TOOL_SESSION_ERROR",
+        "TOOL_SESSION_ERROR",
+    ]
     assert data["crewai_loaded"] is False
     assert data["crewai_core_loaded"] is False
     assert data["runtime_is_none"] is True
@@ -126,6 +153,7 @@ from unittest.mock import patch
 from datasense.analytics import AnalyticalSession
 from datasense.llm import LLMConfig, build_crewai_llm
 from datasense.tools import (
+    APPROVED_STRUCTURED_TOOL_ORDER,
     AnalyticalToolContext,
     NATIVE_TOOL_CALLING_REQUIRED_CODE,
     ToolConfigurationError,
@@ -180,7 +208,7 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
 
     by_name = {t.name: t for t in tools}
 
-    # Execute all 5 tools through adapter.run(**kwargs)
+    # Execute all 6 tools through adapter.run(**kwargs)
     out_schema = json.loads(by_name["inspect_schema"].run())
     out_count = json.loads(
         by_name["count_rows"].run(filters=[{"column": "region", "op": "eq", "value": "North"}])
@@ -196,6 +224,18 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
     out_corr = json.loads(
         by_name["pearson_correlation"].run(column_x="units", column_y="revenue")
     )
+    out_sql = json.loads(
+        by_name["execute_validated_sql"].run(
+            sql="SELECT region, SUM(revenue) AS rev FROM dataset GROUP BY region ORDER BY rev DESC"
+        )
+    )
+
+    # Explicit 5-tool structured subset preserves allowlist and shares exact context
+    tools_five = build_analytical_tools(
+        ctx, enabled_tools=APPROVED_STRUCTURED_TOOL_ORDER, storage_dir=storage_dir
+    )
+    five_subset_names = [t.name for t in tools_five]
+    five_subset_shared = all(t._context is ctx for t in tools_five)
 
     # Recreating adapters for same context must NOT reset budgets or evidence
     tools_recreated = build_analytical_tools(ctx, storage_dir=storage_dir)
@@ -285,6 +325,9 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
         "group_top": out_group["rows"][0],
         "stats_mean": out_stats["mean"],
         "corr_r": out_corr["pearson_r"],
+        "sql_top": out_sql["rows"][0],
+        "five_subset_names": five_subset_names,
+        "five_subset_shared": five_subset_shared,
         "recreated_usage": recreated_usage,
         "all_tool_failures": all_tool_failures,
         "secret_leaked": secret_leaked,
@@ -306,6 +349,7 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
         "grouped_aggregation",
         "filtered_descriptive_stats",
         "pearson_correlation",
+        "execute_validated_sql",
     ]
     assert data["class_names"] == [
         "InspectSchemaTool",
@@ -313,6 +357,7 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
         "GroupedAggregationTool",
         "FilteredDescriptiveStatsTool",
         "PearsonCorrelationTool",
+        "ExecuteValidatedSQLTool",
     ]
     assert data["decl_names"] == data["tool_names"]
     assert data["shared_ctx"] is True
@@ -323,12 +368,22 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
     assert data["group_top"] == {"region": "North", "total_rev": 300.0}
     assert data["stats_mean"] == 200.0
     assert data["corr_r"] == 1.0
+    assert data["sql_top"] == {"region": "North", "rev": 300.0}
+    assert data["five_subset_names"] == [
+        "inspect_schema",
+        "count_rows",
+        "grouped_aggregation",
+        "filtered_descriptive_stats",
+        "pearson_correlation",
+    ]
+    assert data["five_subset_shared"] is True
     assert data["recreated_usage"] == {
         "inspect_schema": 1,
         "count_rows": 1,
         "grouped_aggregation": 1,
         "filtered_descriptive_stats": 1,
         "pearson_correlation": 1,
+        "execute_validated_sql": 1,
     }
     assert data["all_tool_failures"] is True
     assert data["secret_leaked"] is False
@@ -337,7 +392,7 @@ with AnalyticalSession.from_csv(io.BytesIO(CSV), source_name="unit.csv") as sess
     assert data["non_native_rejected"] is True
     assert data["session_open"] is True
     assert data["conservation_ok"] is True
-    assert data["evidence_count"] == 5
+    assert data["evidence_count"] == 6
 
 
 def test_adapter_bypass_models_concurrent_worker_threads_and_closed_session(

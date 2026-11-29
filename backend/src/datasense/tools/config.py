@@ -53,6 +53,13 @@ PREDEFINED_ANALYTICAL_TOOLS: frozenset[AnalyticalToolName] = frozenset(
     }
 )
 
+APPROVED_ANALYTICAL_TOOLS: frozenset[AnalyticalToolName] = frozenset(
+    {
+        *PREDEFINED_ANALYTICAL_TOOLS,
+        AnalyticalToolName.EXECUTE_VALIDATED_SQL,
+    }
+)
+
 DEFAULT_MAX_TOTAL_TOOL_CALLS = 12
 DEFAULT_MAX_IDENTICAL_CALLS = 2
 DEFAULT_MAX_TOOL_WALL_CLOCK_SECONDS = 60.0

@@ -56,7 +56,7 @@ SAMPLE_CSV = b"region,rev\nNorth,10.0\nSouth,20.0\n"
         (SessionClosedError(SECRET_SENTINEL), ToolErrorCode.SESSION_CLOSED),
         (
             SQLValidationError(SQLValidationErrorCode.UNAUTHORIZED_TABLE, SECRET_SENTINEL),
-            ToolErrorCode.SQL_VALIDATION_ERROR,
+            ToolErrorCode.UNAUTHORIZED_TABLE,
         ),
         (RuntimeError(SECRET_SENTINEL), ToolErrorCode.INTERNAL_TOOL_ERROR),
     ],

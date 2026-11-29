@@ -1,19 +1,22 @@
-"""Thin, lazy CrewAI BaseTool adapters for the five predefined analytical tools (Phase 2.4.3).
+"""Thin, lazy CrewAI BaseTool adapters for the six approved analytical tools (Phases 2.4.3–2.4.4).
 
 Design & Compatibility Guarantees (verified against crewai==1.15.45 & google-genai==1.65.0):
 - **Zero eager CrewAI import**: Importing this module (or `datasense.tools`) does NOT import
   `crewai`, `crewai_core`, initialize runtime storage, read credentials, or initiate network
   requests. CrewAI classes are imported lazily only inside `get_analytical_tool_classes()` and
   `build_analytical_tools()` AFTER `initialize_crewai_runtime()` runs.
-- **Thin delegation**: All five adapters delegate validation, locking, budgets, canonical
-  duplicate protection, DuckDB execution, defensive-snapshot evidence retention, and bounded
-  JSON serialization strictly to `datasense.tools.executors.execute_analytical_tool()`.
-- **Private context binding**: All five tools share one application-owned `AnalyticalToolContext`
-  stored via Pydantic `PrivateAttr`. `PrivateAttr` excludes context/session references from
-  `args_schema`, OpenAI/Gemini `FunctionDeclaration` schemas, `formatted_description`, and
-  `model_dump(mode="json")`, but is NOT a security sandbox against malicious in-process code.
+- **Thin delegation**: All six adapters (five structured analytical tools + `execute_validated_sql`)
+  delegate validation, locking, budgets, canonical duplicate protection, SQLGlot/DuckDB execution,
+  defensive-snapshot evidence retention, and bounded JSON serialization strictly to
+  `datasense.tools.executors.execute_analytical_tool()`.
+- **Private context binding**: All tools returned by `build_analytical_tools()` share one
+  application-owned `AnalyticalToolContext` stored via Pydantic `PrivateAttr`. `PrivateAttr`
+  excludes context/session references from `args_schema`, OpenAI/Gemini `FunctionDeclaration`
+  schemas, `formatted_description`, and `model_dump(mode="json")`, but is NOT a security sandbox
+  against malicious in-process code.
 - **Native function calling enforced; ReAct text fallback blocked fail-closed**:
-  - Callers should validate their LLM upfront with `validate_native_tool_calling_llm(llm)`.
+  - Callers should validate provider identity via `datasense.llm.validate_native_gemini_llm(llm)`
+    and native capability via `validate_native_tool_calling_llm(llm)`.
   - On CrewAI `1.15.45`'s native path, `AgentExecutor` calls `available_functions[name]` which
     invokes `tool.run(**args_dict)`. On ReAct fallback (or mid-run text-tool downgrade),
     `ToolUsage._use` strips unknown arguments and invokes `structured_tool.invoke()` -> `func`.
@@ -38,6 +41,7 @@ Design & Compatibility Guarantees (verified against crewai==1.15.45 & google-gen
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, ClassVar
@@ -45,7 +49,7 @@ from typing import Any, ClassVar
 from pydantic import BaseModel, PrivateAttr
 
 from datasense.llm import initialize_crewai_runtime
-from datasense.tools.config import AnalyticalToolName
+from datasense.tools.config import APPROVED_ANALYTICAL_TOOLS, AnalyticalToolName
 from datasense.tools.context import AnalyticalToolContext
 from datasense.tools.exceptions import (
     ToolConfigurationError,
@@ -56,6 +60,7 @@ from datasense.tools.exceptions import (
 from datasense.tools.executors import execute_analytical_tool
 from datasense.tools.schemas import (
     CountRowsInput,
+    ExecuteValidatedSQLInput,
     FilteredDescriptiveStatsInput,
     GroupedAggregationInput,
     InspectSchemaInput,
@@ -68,13 +73,19 @@ _NATIVE_TOOL_CALLING_REQUIRED_MESSAGE = (
     "Analytical tools require native function calling; text tool fallback is not permitted."
 )
 
-# Ordered tuple of the exact five approved structured tools implemented in Phase 2.4.3.
+# Ordered tuple of the five structured predefined tools (Phase 2.4.3 subset).
 APPROVED_STRUCTURED_TOOL_ORDER: tuple[AnalyticalToolName, ...] = (
     AnalyticalToolName.INSPECT_SCHEMA,
     AnalyticalToolName.COUNT_ROWS,
     AnalyticalToolName.GROUPED_AGGREGATION,
     AnalyticalToolName.FILTERED_DESCRIPTIVE_STATS,
     AnalyticalToolName.PEARSON_CORRELATION,
+)
+
+# Ordered tuple of all six approved analytical tools (Phase 2.4.4 full tool set).
+APPROVED_ANALYTICAL_TOOL_ORDER: tuple[AnalyticalToolName, ...] = (
+    *APPROVED_STRUCTURED_TOOL_ORDER,
+    AnalyticalToolName.EXECUTE_VALIDATED_SQL,
 )
 
 # Model-facing descriptions explaining scope and constraints without exposing internals or
@@ -108,6 +119,16 @@ ANALYTICAL_TOOL_DESCRIPTIONS: MappingProxyType[AnalyticalToolName, str] = Mappin
             "count between two numeric columns with optional filters. Correlation measures linear "
             "association only and does not prove causation; unavailable when fewer than 2 valid "
             "pairs, zero variance, or ±2^53 precision safeguards apply."
+        ),
+        AnalyticalToolName.EXECUTE_VALIDATED_SQL: (
+            "Execute a single approved read-only DuckDB SELECT query over the active registered "
+            "dataset table when the structured tools (inspect_schema, count_rows, "
+            "grouped_aggregation, filtered_descriptive_stats, pearson_correlation) cannot "
+            "express the analysis. Prefer structured tools whenever they can answer the question. "
+            "Queries referencing other tables, multiple statements, writes, CTEs, joins, "
+            "subqueries, set operations, window functions, casts, OFFSET, or disallowed "
+            "functions are rejected; SQL policy, ±2^53 precision safeguards, row/byte limits, "
+            "and truncation flags (result_truncated, preview_truncated) apply."
         ),
     }
 )
@@ -182,10 +203,53 @@ def _validate_active_context(context: AnalyticalToolContext) -> None:
         raise ToolSessionError("Cannot construct analytical tools for a closed AnalyticalSession.")
 
 
+def _validate_enabled_tools(
+    enabled_tools: Sequence[AnalyticalToolName | str] | None,
+) -> tuple[AnalyticalToolName, ...]:
+    """Validate an optional application-owned tool allowlist BEFORE importing CrewAI."""
+    if enabled_tools is None:
+        return APPROVED_ANALYTICAL_TOOL_ORDER
+    if isinstance(enabled_tools, (str, bytes)) or not isinstance(enabled_tools, Sequence):
+        raise ToolConfigurationError(
+            "enabled_tools must be None or a non-empty sequence of approved AnalyticalToolName "
+            "values."
+        )
+    if len(enabled_tools) == 0:
+        raise ToolConfigurationError("enabled_tools must include at least one approved tool.")
+
+    resolved: list[AnalyticalToolName] = []
+    seen: set[AnalyticalToolName] = set()
+    for item in enabled_tools:
+        if isinstance(item, AnalyticalToolName):
+            tool_name = item
+        elif isinstance(item, str):
+            try:
+                tool_name = AnalyticalToolName(item)
+            except ValueError as exc:
+                raise ToolConfigurationError(
+                    "enabled_tools contains an unrecognized analytical tool name."
+                ) from exc
+        else:
+            raise ToolConfigurationError(
+                "enabled_tools entries must be AnalyticalToolName or approved tool name strings."
+            )
+        if tool_name not in APPROVED_ANALYTICAL_TOOLS:
+            raise ToolConfigurationError(
+                "enabled_tools contains a tool outside the approved allowlist."
+            )
+        if tool_name in seen:
+            raise ToolConfigurationError(
+                "enabled_tools must not contain duplicate analytical tool names."
+            )
+        seen.add(tool_name)
+        resolved.append(tool_name)
+    return tuple(resolved)
+
+
 def _load_tool_classes(
     *, storage_dir: str | Path | None = None
 ) -> dict[AnalyticalToolName, type[Any]]:
-    """Lazily initialize CrewAI runtime and build the five concrete BaseTool subclasses."""
+    """Lazily initialize CrewAI runtime and build the six concrete BaseTool subclasses."""
     initialize_crewai_runtime(storage_dir=storage_dir)
 
     global _TOOL_CLASSES
@@ -345,12 +409,23 @@ def _load_tool_classes(
             description: str = ANALYTICAL_TOOL_DESCRIPTIONS[AnalyticalToolName.PEARSON_CORRELATION]
             args_schema: type[BaseModel] = PearsonCorrelationInput
 
+        class ExecuteValidatedSQLTool(_AnalyticalBaseTool):
+            """CrewAI BaseTool adapter for deterministic execute_validated_sql."""
+
+            _tool_name: ClassVar[AnalyticalToolName] = AnalyticalToolName.EXECUTE_VALIDATED_SQL
+            name: str = AnalyticalToolName.EXECUTE_VALIDATED_SQL.value
+            description: str = ANALYTICAL_TOOL_DESCRIPTIONS[
+                AnalyticalToolName.EXECUTE_VALIDATED_SQL
+            ]
+            args_schema: type[BaseModel] = ExecuteValidatedSQLInput
+
         _TOOL_CLASSES = {
             AnalyticalToolName.INSPECT_SCHEMA: InspectSchemaTool,
             AnalyticalToolName.COUNT_ROWS: CountRowsTool,
             AnalyticalToolName.GROUPED_AGGREGATION: GroupedAggregationTool,
             AnalyticalToolName.FILTERED_DESCRIPTIVE_STATS: FilteredDescriptiveStatsTool,
             AnalyticalToolName.PEARSON_CORRELATION: PearsonCorrelationTool,
+            AnalyticalToolName.EXECUTE_VALIDATED_SQL: ExecuteValidatedSQLTool,
         }
         return dict(_TOOL_CLASSES)
 
@@ -359,21 +434,27 @@ def get_analytical_tool_classes(
     *,
     storage_dir: str | Path | None = None,
 ) -> dict[AnalyticalToolName, type[Any]]:
-    """Return the five CrewAI BaseTool adapter classes after initializing CrewAI runtime."""
+    """Return all six approved CrewAI BaseTool adapter classes after runtime initialization."""
     return _load_tool_classes(storage_dir=storage_dir)
 
 
 def build_analytical_tools(
     context: AnalyticalToolContext,
     *,
+    enabled_tools: Sequence[AnalyticalToolName | str] | None = None,
     storage_dir: str | Path | None = None,
 ) -> list[Any]:
-    """Construct exactly the five approved CrewAI BaseTool adapters bound to one context.
+    """Construct approved CrewAI BaseTool adapters bound to one AnalyticalToolContext.
 
-    - Validates `context` BEFORE importing CrewAI.
-    - All five tools share the exact same application-owned `AnalyticalToolContext`.
+    - Validates `context` and `enabled_tools` BEFORE importing CrewAI.
+    - When `enabled_tools` is None, builds all six approved tools
+      (`APPROVED_ANALYTICAL_TOOL_ORDER`).
+    - When `enabled_tools` is provided, enforces the strict application-owned allowlist and rejects
+      unknown or duplicate tool names with `ToolConfigurationError`.
+    - All returned tools share the exact same application-owned `AnalyticalToolContext`.
     - Never creates, replaces, or closes `AnalyticalSession`, and never resets budgets or evidence.
     """
     _validate_active_context(context)
+    selected_tools = _validate_enabled_tools(enabled_tools)
     tool_classes = _load_tool_classes(storage_dir=storage_dir)
-    return [tool_classes[name](context=context) for name in APPROVED_STRUCTURED_TOOL_ORDER]
+    return [tool_classes[name](context=context) for name in selected_tools]
