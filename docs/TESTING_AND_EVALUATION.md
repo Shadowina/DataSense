@@ -72,13 +72,12 @@
 - **Offline test guards vs. security:** Test socket/DNS guards verify accidental network isolation during unit/integration tests only and are **not** a production network egress or security boundary. Similarly, frozen outer Pydantic models and defensive snapshots prevent cross-boundary mutation without making nested Python lists deeply immutable, and atomic Flow state replacement does not make a single Flow instance thread-safe for concurrent sharing.
 - **Important caveats**: Test counts are **not** measured line/branch code coverage (coverage instrumentation has not yet been collected). Passing offline tests and the developer's minimal live smoke test verifies only the covered contracts and minimal structured-output connectivity; it does **not** establish production readiness, analytical accuracy, complete security, or arbitrary-precision numerical accuracy (process-level isolation remains deferred to Phase 4 under `TD-008`, private CrewAI interface dependencies are tracked under `TD-010`, and benchmark evaluation is scheduled for Phase 5).
 
-### Agent/Flow tests
-- Planner cannot reference nonexistent columns.
-- Analyst only invokes approved tools.
-- Verifier rejects unsupported findings.
-- Reporter does not introduce new metrics.
-- Retry budget and execution budget are enforced.
-- Provider timeouts and malformed outputs fail safely.
+### Agent/Flow tests *(Phase 3.2–3.7 planned; detailed acceptance criteria in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`)*
+- Planner (`tools=[]`) cannot reference nonexistent columns, unknown/disabled operations, duplicate step IDs, invalid dependencies, or dependency cycles; clarification/unsupported paths terminate cleanly without burning analytical calls.
+- Data Analyst invokes only the six approved native tools on a single shared workflow-owned `AnalyticalToolContext` and `ProviderRequestBudget` across initial analysis and optional 1-round re-analysis without resetting budgets or closing the caller-owned `AnalyticalSession`.
+- Deterministic verifier (`verify_candidate_output`) isolates rejected claims into `rejected_claims`; Verification Analyst (`tools=[]`) cannot override deterministic rejections and re-analysis is capped at `1` round subject to remaining budget reserves.
+- Report Generator (`tools=[]`) cannot alter verified values/evidence IDs, suppress deterministic warnings, or emit `ChartSpec`s referencing fabricated data or unknown evidence/columns; unverified prose remains explicitly segregated.
+- Shared investigation-wide provider budget, tool budgets, swallowed-budget post-kickoff gates, fail-fast context-overflow handling, native-path integrity checks, provider failures, malformed outputs, prompt injection, secret redaction, and `KeyboardInterrupt` cleanup fail safely and deterministically offline.
 
 ### Security tests
 - Oversized file and malformed CSV.

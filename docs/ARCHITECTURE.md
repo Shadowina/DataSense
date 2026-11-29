@@ -16,14 +16,17 @@ Use a **Flow-first CrewAI design**. The Flow owns lifecycle, state, branching, r
 - Redis + worker: add when asynchronous execution is required.
 
 ## 3. Analysis lifecycle
+Conceptual full-application lifecycle (including Phase 4 upload/API ingestion):
 `RECEIVED -> VALIDATED -> PROFILED -> PLANNED -> PLAN_VALIDATED -> ANALYSING -> VERIFYING -> (REANALYSING | REPORTING) -> COMPLETED`
 Terminal failure states: `REJECTED`, `FAILED`, `CANCELLED`, `NEEDS_USER_INPUT`.
 
-Retry policy:
-- Maximum two re-analysis rounds initially.
-- Maximum tool calls and wall-clock duration are configurable.
-- Retry only for recoverable insufficiency or transient errors.
-- Never retry validation/security failures as if they were model errors.
+For the **Phase 3 multi-agent analytical workflow** (operating over an already-open, caller-owned `AnalyticalSession`), see the proposed application-owned `MultiAgentWorkflowStatus` state machine (`PENDING -> PLANNING -> ANALYZING -> VERIFYING -> (REANALYZING -> VERIFYING) -> REPORTING -> COMPLETED` / `* -> FAILED`, with provisional maximum `1` re-analysis round) in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`.
+
+Retry / re-analysis policy:
+- Provisional Phase 3 maximum: `1` bounded re-analysis round per investigation (adjustable up to `2` in Phase 5 evaluation only if justified).
+- Maximum provider SDK requests (provisional multi-agent default: `16` shared across all stages), tool calls (`12`), and cooperative wall-clock duration (`60.0s`) are configurable and strictly enforced across the entire investigation.
+- Re-analyze only for recoverable insufficiency when remaining provider and tool budgets suffice.
+- Never retry validation/security failures or allow agents to override deterministic verification rejections.
 
 ## 4. Trust boundaries
 - Browser uploads are untrusted.
@@ -132,6 +135,12 @@ For full interface inventory, offline `crewai==1.15.45` / native `GeminiCompleti
   - Enforces `validate_native_gemini_llm(llm)`, `validate_native_tool_calling_llm(llm)`, and non-streaming (`llm.stream is False`), fails closed post-`kickoff` if `provider_budget.get_counters().blocked_requests > 0` (preventing false completion if CrewAI swallows `LLMProviderBudgetExceededError` inside `_structured_final_answer()` or `get_input_tokens_count()`), positively verifies `agent.agent_executor.state.use_native_tools is True` and absence of `NATIVE_TOOL_CALLING_REQUIRED` (detecting mid-run ReAct downgrade even without a subsequent analytical tool invocation via `OrchestrationIntegrityError`), and extracts only allowlisted `SanitizedToolFailureSummary` fields (`tool_name`, `code`, `reason`, `message`, `retryable`) from `TaskOutput.tool_failures`.
   - `verify_candidate_output()` deterministically verifies `CandidateInvestigationOutput` claims against authoritative unclipped `AnalyticalToolContext` `EvidenceRecord` snapshots: `scalar_value` (scalar result of the cited query, not automatically a dataset-wide aggregate), `tabular_cell`, and `top_ranked_cell` (requiring non-truncated evidence, explicit matching primary SQLGlot `ORDER BY`, non-`LIMIT 1` tie observability, strict non-tied top value, explicit `RankingScope` distinguishing unfiltered vs. `WHERE`/`HAVING`-filtered and single-row results, and deterministic scope/caveat rendering). Exact integers, `exact_int_string`, and `decimal_string` never enter the provisional finite-float tolerance path (`1e-9` abs / `1e-6` rel, not a guarantee of statistical correctness); verified findings and `rendered_statement` always expose authoritative `EvidenceRecord` values, and `unverified_model_narrative` remains structurally segregated.
 - **Session ownership, locking, & worker-thread verification (verified on Windows in Phase `2.4.3`)**: The application owns `AnalyticalSession` and its lifecycle; tools and the analytical harness never create, replace, or close it. `AnalyticalToolContext` serializes access behind a single non-reentrant `threading.Lock`. Real `AnalyticalSession` + DuckDB `2.0.1` worker-thread execution is verified on Windows Python `3.12.10`; Linux deployment verification and OS-level process isolation (`TD-008`) remain deferred to Phase 4, and live Gemini server-side function-schema acceptance remains unverified (no live test authorized).
+
+### Multi-agent analytical workflow architecture (Phase 3.1 — Proposed, Not Implemented)
+For full proposed model contracts, permission matrix, state-transition table, shared provider-budget allocation, resource ownership matrix, deterministic plan/report/chart validation rules, and Phase 3.2–3.7 acceptance criteria, see `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`. Key architectural decisions:
+- **Acyclic Flow-first orchestration over separate one-agent sequential Crews**: One CrewAI `Flow[MultiAgentWorkflowState]` (`_skip_auto_memory=True`, `tracing=False`) orchestrates four separate sequential one-agent Crews (Investigation Planner, Data Analyst, Verification Analyst, Report Generator) with mandatory deterministic Python validation gates between every stage—avoiding `Process.hierarchical` manager delegation and cyclic `or_()` listener re-arming edge cases in `crewai==1.15.45`.
+- **Single shared investigation-wide budget & analytical context**: One workflow-owned `ProviderRequestBudget` (provisional default `16` SDK calls within existing `1..30` ceiling) is shared across fresh per-stage native `GeminiCompletion` instances via `build_budgeted_crewai_llm()`, and one workflow-owned `AnalyticalToolContext` is shared across Data Analyst Round 1 and optional bounded Round 2 (`max_reanalysis_rounds=1`) without resetting budgets or closing the caller-owned `AnalyticalSession`. The existing Phase 2.4.5 single-agent harness (`run_analytical_investigation()`) is preserved untouched as the Phase 5 evaluation baseline.
+- **Layered verification & deterministic report assembly**: Deterministic `verify_candidate_output()` remains mandatory and non-overridable; the Verification Analyst evaluates relevance, methodology, completeness, and causal overclaiming only. The Report Generator produces prose and `ChartSpec`s referencing retained authoritative evidence only (zero embedded data arrays), while deterministic report assembly attaches authoritative `VerifiedAnalyticalFinding`s, `EvidenceRecord` snapshots (`COMPLETED` only; `FAILED` retains none), and deterministic warnings while explicitly segregating unverified model prose.
 
 ## 6. Data handling
 - Keep uploaded files outside static/public directories.

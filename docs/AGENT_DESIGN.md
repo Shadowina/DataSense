@@ -3,41 +3,39 @@
 ## Core rule
 Do not create an agent for work that deterministic code can perform more accurately, cheaply, and reproducibly. Dataset profiling, arithmetic, SQL execution, and chart validation are tools/services, not agents.
 
-## Roles
+## Roles *(Proposed Phase 3.1 contracts — Not Implemented; full specifications in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`)*
 
 ### 1. Investigation Planner
-Goal: translate a user question and dataset profile into a small, executable analysis plan.
-Inputs: user question, approved schema/profile, supported operations.
-Output: Pydantic-validated plan containing objective, metrics, dimensions, filters, steps, required columns, and expected evidence.
-Restrictions: cannot execute SQL; cannot invent columns; must request clarification or mark unsupported when necessary.
+Goal: translate a user question and bounded dataset metadata (`BoundedDatasetContext`) into a small, executable `CandidateInvestigationPlan` (or explicitly flag `needs_clarification` / `unsupported`).
+Inputs: `InvestigationQuestionInput`, `BoundedDatasetContext` (schema, column types, null/distinct counts, precision notes, quality warnings; no raw dataset rows).
+Output: Pydantic-validated `CandidateInvestigationPlan` containing objective, bounded steps (`1..8`), unique `step_id`s, approved `PlannedOperationCategory` values, required columns, dependencies, expected output types, and limitations — deterministically validated into `ValidatedInvestigationPlan` before execution.
+Restrictions: **zero tools (`tools=[]`)**; cannot execute SQL or analytical tools; does not generate raw executable SQL; cannot invent columns or delegate.
 
 ### 2. Data Analyst
-Goal: execute the validated plan using approved analytical tools and return evidence.
-Tools: narrow `BaseTool` wrappers over `inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`, and `execute_validated_sql` (framework-independent deterministic core, all six lazy CrewAI `BaseTool` adapters, and the non-production bounded analytical investigation harness implemented and verified offline across Phases `2.4.2`–`2.4.5`; see `docs/ANALYTICAL_TOOL_DESIGN.md`).
-Restrictions: no arbitrary Python, no filesystem/network tools, no writes, no unrestricted SQL, no direct `AnalyticalSession` or credential exposure (`PrivateAttr` injection only — excludes context from schemas and JSON serialization, not an in-process security sandbox; tools never create, replace, or close the application-owned session), native Gemini provider identity + native function calling required (`validate_native_gemini_llm` + `validate_native_tool_calling_llm` + fail-closed ReAct text-tool blocking via `NATIVE_TOOL_CALLING_REQUIRED`), dedicated per-investigation `ProviderRequestBudget`, and `use_better_compaction=False` / `cache=False` / fail-fast context-overflow controls (`ANALYTICAL_AGENT_SAFE_DEFAULTS`). Tool outputs are authoritative for computed values and returned to the LLM as bounded untrusted-data JSON envelopes while full `EvidenceRecord` defensive snapshots remain in bounded application-owned context.
+Goal: execute the `ValidatedInvestigationPlan` (and optional bounded `ReAnalysisRequest` on Round 2) using the six approved analytical tools and return structured `CandidateAnalysisOutput` with exact evidence claims.
+Tools: narrow `BaseTool` wrappers over `inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`, and `execute_validated_sql` (framework-independent deterministic core, all six lazy CrewAI `BaseTool` adapters, and the non-production bounded analytical investigation harness implemented and verified offline across Phases `2.4.2`–`2.4.5`; see `docs/ANALYTICAL_TOOL_DESIGN.md`). In Phase 3, Round 1 and optional Round 2 share one workflow-owned `AnalyticalToolContext` and `ProviderRequestBudget` without invoking `run_analytical_investigation()` repeatedly.
+Restrictions: no arbitrary Python, no filesystem/network tools, no writes, no unrestricted SQL, no direct `AnalyticalSession` or credential exposure (`PrivateAttr` injection only — excludes context from schemas and JSON serialization, not an in-process security sandbox; tools never create, replace, or close the application-owned session), native Gemini provider identity + native function calling required (`validate_native_gemini_llm` + `validate_native_tool_calling_llm` + fail-closed ReAct text-tool blocking via `NATIVE_TOOL_CALLING_REQUIRED` + `llm.stream is False`), dedicated per-investigation `ProviderRequestBudget`, and `use_better_compaction=False` / `cache=False` / fail-fast context-overflow controls (`ANALYTICAL_AGENT_SAFE_DEFAULTS`). Tool outputs are authoritative for computed values and returned to the LLM as bounded untrusted-data JSON envelopes while full `EvidenceRecord` defensive snapshots remain in bounded application-owned context.
 
 ### 3. Verification Analyst
-Goal: check whether each proposed finding is supported by returned tool evidence.
-Checks: evidence ID exists; numeric value matches evidence; period/group definitions match; denominator and units are clear; causal language is not overstated; limitations are present.
-Output: `verified`, `rework_required`, or `unsupported`, with reasons.
-Important: verifier should independently inspect structured evidence, not merely agree with another agent's prose.
+Goal: evaluate analytical relevance, methodology, answer completeness, causal overclaiming, and limitations over deterministically verified findings (`DeterministicVerificationResult`) without replacing or overriding deterministic verification (`verify_candidate_output()`).
+Checks: relevance to the user's question, methodological appropriateness, completeness against the validated plan, causal language restraint, and limitations; may exclude irrelevant verified findings or request at most `1` bounded re-analysis round (`ReAnalysisRequest`) subject to remaining workflow provider and tool budgets.
+Output: `CandidateVerificationAssessment` (`accept`, `request_reanalysis`, or `insufficient_evidence`, with `accepted_finding_ids` restricted strictly to deterministically verified finding IDs), validated by the deterministic verification/re-analysis policy gate into `ValidatedVerificationAssessment`.
+Restrictions: **zero tools (`tools=[]`)**; cannot execute analytical tools, override deterministic verification rejections, fabricate findings, or alter verified numerical values.
 
 ### 4. Report Generator
-Goal: turn verified findings into a clear report.
-Input: verified findings, evidence, user question, limitations.
-Output: structured report with summary, findings, chart specs, caveats, and follow-ups.
-Restrictions: may not introduce new numerical claims or evidence.
+Goal: turn application-accepted verified findings, verification assessments, and bounded evidence summaries into a clear `CandidateAnalyticalReport` with optional validated `ChartSpec`s.
+Input: `InvestigationQuestionInput`, application-owned `AcceptedFindingsBundle`, `ValidatedVerificationAssessment`, bounded evidence summaries, and deterministic `DataQualityWarning` list.
+Output: `CandidateAnalyticalReport` validated and deterministically assembled into `FinalAnalyticalReport` (attaching authoritative `VerifiedAnalyticalFinding`s, `EvidenceRecord` deep-copy snapshots on `COMPLETED` runs, evidence-backed `ChartSpec`s with zero embedded data arrays, deterministic warnings/limitations, and explicitly segregated unverified narrative prose).
+Restrictions: **zero tools (`tools=[]`)**; cannot introduce unverified numerical claims as verified facts, modify `verified_value`/`evidence_id`/`ranking_scope`, suppress deterministic warnings, or override verification decisions.
 
-## Flow responsibilities
-1. Load dataset profile.
-2. Call planner.
-3. Validate plan in deterministic code.
-4. Call analyst with approved tools.
-5. Validate tool outputs.
-6. Call verifier.
-7. If rework is allowed and budget remains, route back to analyst/planner.
-8. Call reporter only on verified evidence.
-9. Persist final result and trace.
+## Flow responsibilities *(Proposed Phase 3.1 acyclic DAG — see `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`)*
+1. Build bounded dataset context from the caller-owned open `AnalyticalSession` (`PENDING -> PLANNING`).
+2. Run Investigation Planner Crew (`tools=[]`) and validate plan deterministically (`validate_investigation_plan`); short-circuit cleanly to deterministic non-answer `COMPLETED` report on `needs_clarification` / `unsupported`.
+3. Run Data Analyst Crew Round 1 (`ANALYZING`) with the six approved tools on the workflow-owned `AnalyticalToolContext` and shared `ProviderRequestBudget`, enforcing native integrity and swallowed-budget gates.
+4. Run deterministic evidence verification (`verify_candidate_output` / per-claim verifier) separating verified findings from rejected claims.
+5. Run Verification Analyst Crew (`VERIFYING`, `tools=[]`) and deterministic re-analysis policy gate; if `request_reanalysis` and Round 1 and sufficient remaining budget, route once to `REANALYZING` (Data Analyst Round 2 sharing the exact same context and budget) -> deterministic verifier -> Verification Analyst Round 2.
+6. Run Report Generator Crew (`REPORTING`, `tools=[]`) and deterministic report/`ChartSpec` validator & assembler (`FinalAnalyticalReport`), transitioning `REPORTING -> COMPLETED` with bounded defensive-copy `EvidenceRecord` snapshots (`FAILED` discards context and retains zero `EvidenceRecord`s).
+7. Preserve Phase 2.4.5 `run_analytical_investigation()` untouched as Baseline A for Phase 5 evaluation.
 
 ## Shared state (conceptual)
 - analysis_id
