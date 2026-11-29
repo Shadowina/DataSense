@@ -42,8 +42,28 @@ class LLMInitializationError(LLMError):
 class LLMProviderError(LLMError):
     """Reserved for controlled provider execution failures at the orchestration boundary."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "LLM_PROVIDER_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+
+
+class LLMProviderBudgetExceededError(LLMProviderError):
+    """Raised when an investigation exhausts its application-owned provider request budget."""
+
     def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
-        super().__init__(message, code="LLM_PROVIDER_ERROR", details=details)
+        super().__init__(message, code="LLM_PROVIDER_BUDGET_EXCEEDED", details=details)
+
+
+class LLMContextOverflowError(LLMProviderError):
+    """Raised fail-fast when provider prompt size exceeds model context window capacity."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, code="LLM_CONTEXT_OVERFLOW", details=details)
 
 
 class LLMTimeoutError(LLMError):

@@ -40,8 +40,25 @@ class OrchestrationInputError(OrchestrationError):
 class OrchestrationOutputError(OrchestrationError):
     """Raised when structured model output is missing, malformed, or fails validation."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "ORCHESTRATION_OUTPUT_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+
+
+class OrchestrationVerificationError(OrchestrationOutputError):
+    """Raised when candidate findings fail deterministic verification against evidence."""
+
     def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
-        super().__init__(message, code="ORCHESTRATION_OUTPUT_ERROR", details=details)
+        super().__init__(
+            message,
+            code="ORCHESTRATION_VERIFICATION_ERROR",
+            details=details,
+        )
 
 
 class OrchestrationExecutionError(OrchestrationError):
@@ -55,6 +72,17 @@ class OrchestrationExecutionError(OrchestrationError):
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message, code=code, details=details)
+
+
+class OrchestrationIntegrityError(OrchestrationExecutionError):
+    """Raised when native tool-calling or execution-path integrity invariants are violated."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message,
+            code="ORCHESTRATION_INTEGRITY_ERROR",
+            details=details,
+        )
 
 
 class OrchestrationStateError(OrchestrationExecutionError):
@@ -78,6 +106,28 @@ class OrchestrationProviderError(OrchestrationExecutionError, LLMProviderError):
         self.message = message
         self.details = dict(details) if details is not None else {}
         Exception.__init__(self, message)
+
+
+class OrchestrationBudgetExceededError(OrchestrationProviderError):
+    """Raised when an investigation exhausts its provider SDK request budget."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message,
+            code="ORCHESTRATION_BUDGET_EXCEEDED_ERROR",
+            details=details,
+        )
+
+
+class OrchestrationContextOverflowError(OrchestrationProviderError):
+    """Raised fail-fast when provider prompt size exceeds model context window capacity."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message,
+            code="ORCHESTRATION_CONTEXT_OVERFLOW_ERROR",
+            details=details,
+        )
 
 
 class OrchestrationTimeoutError(OrchestrationExecutionError, LLMTimeoutError):
