@@ -19,7 +19,7 @@ from datasense.llm.exceptions import (
     LLMProviderError,
     LLMTimeoutError,
 )
-from datasense.llm.factory import build_crewai_llm
+from datasense.llm.factory import build_crewai_llm, validate_native_gemini_llm
 from datasense.llm.runtime import (
     CREWAI_PRIVACY_ENV_DEFAULTS,
     DEFAULT_CREWAI_STORAGE_DIRNAME,
@@ -48,4 +48,5 @@ __all__ = [
     "get_crewai_runtime_state",
     "get_default_crewai_storage_dir",
     "initialize_crewai_runtime",
+    "validate_native_gemini_llm",
 ]

@@ -1,9 +1,21 @@
-"""Framework-independent deterministic analytical tool core for DataSense (Phase 2.4.2).
+"""Deterministic analytical tool core (Phase 2.4.2) and lazy CrewAI adapters (Phase 2.4.3).
 
 Importing this package MUST NOT import CrewAI, initialize CrewAI runtime storage, read
-credentials, or initiate network requests. CrewAI BaseTool adapters belong to Phases 2.4.3–2.4.4.
+credentials, or initiate network requests. CrewAI BaseTool adapters in `analytical_tools.py`
+import CrewAI lazily only after `initialize_crewai_runtime()` runs; validated SQL execution
+and its CrewAI adapter remain deferred to Phase 2.4.4.
 """
 
+from datasense.tools.analytical_tools import (
+    ANALYTICAL_AGENT_SAFE_DEFAULTS,
+    ANALYTICAL_CREW_SAFE_DEFAULTS,
+    ANALYTICAL_TOOL_DESCRIPTIONS,
+    APPROVED_STRUCTURED_TOOL_ORDER,
+    NATIVE_TOOL_CALLING_REQUIRED_CODE,
+    build_analytical_tools,
+    get_analytical_tool_classes,
+    validate_native_tool_calling_llm,
+)
 from datasense.tools.config import (
     DEFAULT_MAX_AUDIT_RECORDS,
     DEFAULT_MAX_EVIDENCE_RECORDS,
@@ -73,6 +85,10 @@ from datasense.tools.serializer import (
 )
 
 __all__ = [
+    "ANALYTICAL_AGENT_SAFE_DEFAULTS",
+    "ANALYTICAL_CREW_SAFE_DEFAULTS",
+    "ANALYTICAL_TOOL_DESCRIPTIONS",
+    "APPROVED_STRUCTURED_TOOL_ORDER",
     "AnalyticalToolContext",
     "AnalyticalToolName",
     "CountRowsInput",
@@ -89,6 +105,7 @@ __all__ = [
     "FilteredDescriptiveStatsInput",
     "GroupedAggregationInput",
     "InspectSchemaInput",
+    "NATIVE_TOOL_CALLING_REQUIRED_CODE",
     "PREDEFINED_ANALYTICAL_TOOLS",
     "PearsonCorrelationInput",
     "PerToolLimits",
@@ -109,11 +126,13 @@ __all__ = [
     "ToolPayloadLimitError",
     "ToolSessionError",
     "UNTRUSTED_DATA_NOTICE",
+    "build_analytical_tools",
     "build_canonical_request_key",
     "canonical_json_dumps",
     "canonicalize_tool_arguments",
     "classify_analytical_exception",
     "execute_analytical_tool",
+    "get_analytical_tool_classes",
     "get_canonical_error_policy",
     "run_count_rows",
     "run_filtered_descriptive_stats",
@@ -127,5 +146,6 @@ __all__ = [
     "serialize_inspect_schema_result",
     "serialize_tabular_evidence_result",
     "utf8_byte_length",
+    "validate_native_tool_calling_llm",
     "validate_tool_arguments",
 ]

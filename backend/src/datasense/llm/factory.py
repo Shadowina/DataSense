@@ -29,12 +29,39 @@ Verified parameter mapping & runtime semantics (`crewai==1.15.45` + `google-gena
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
 from datasense.llm.config import LLMConfig
 from datasense.llm.exceptions import LLMConfigurationError, LLMInitializationError
 from datasense.llm.runtime import initialize_crewai_runtime
+
+
+def validate_native_gemini_llm(llm: Any) -> None:
+    """Verify an LLM instance is CrewAI's native GeminiCompletion without LiteLLM or Vertex AI.
+
+    Preserves lazy import hygiene: if CrewAI's native Gemini provider module has not been imported
+    yet, `llm` cannot be an approved `GeminiCompletion` instance, so validation fails closed
+    without importing CrewAI or initializing runtime storage.
+    """
+    gemini_mod = sys.modules.get("crewai.llms.providers.gemini.completion")
+    gemini_cls = getattr(gemini_mod, "GeminiCompletion", None) if gemini_mod is not None else None
+    if gemini_cls is None or not isinstance(llm, gemini_cls):
+        raise LLMInitializationError(
+            "CrewAI did not resolve to the native GeminiCompletion provider.",
+            details={"resolved_type": type(llm).__name__},
+        )
+    if getattr(llm, "is_litellm", False):
+        raise LLMInitializationError(
+            "Unexpected LiteLLM fallback detected; only the native Gemini provider is permitted.",
+            details={"reason": "unexpected_litellm_fallback"},
+        )
+    if getattr(llm, "use_vertexai", False):
+        raise LLMInitializationError(
+            "Vertex AI mode is not enabled; expected native Gemini Developer API mode.",
+            details={"reason": "unexpected_vertexai_mode"},
+        )
 
 
 def build_crewai_llm(
@@ -120,15 +147,6 @@ def build_crewai_llm(
             "CrewAI did not resolve to the native GeminiCompletion provider.",
             details={"resolved_type": type(llm).__name__},
         )
-    if getattr(llm, "is_litellm", False):
-        raise LLMInitializationError(
-            "Unexpected LiteLLM fallback detected; only the native Gemini provider is permitted.",
-            details={"reason": "unexpected_litellm_fallback"},
-        )
-    if getattr(llm, "use_vertexai", False):
-        raise LLMInitializationError(
-            "Vertex AI mode is not enabled in Phase 2.3.2; expected Gemini Developer API mode.",
-            details={"reason": "unexpected_vertexai_mode"},
-        )
+    validate_native_gemini_llm(llm)
 
     return llm
