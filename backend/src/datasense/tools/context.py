@@ -686,6 +686,13 @@ class AnalyticalToolContext:
                 raise ToolSessionError("Bound AnalyticalSession is closed.")
             return self._session.schema
 
+    def get_canonical_call_count(self, canonical_key: str) -> int:
+        """Return the admitted call count for a canonical request key (read-only)."""
+        if not isinstance(canonical_key, str) or not canonical_key:
+            return 0
+        with self._lock:
+            return self._canonical_call_counts.get(canonical_key, 0)
+
     def get_counters(self) -> ToolBudgetCounters:
         """Return an immutable snapshot of deterministic execution counters."""
         with self._lock:
