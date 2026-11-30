@@ -49,11 +49,23 @@ import sqlglot
 from sqlglot import exp
 
 from datasense.analytics.models import EvidenceRecord, ResultColumn
+from datasense.orchestration.analysis_models import (
+    ALLOWED_CLAIM_REJECTION_REASONS,
+    CandidateAnalysisOutput,
+    ClaimRejectionRecord,
+    DeterministicVerificationResult,
+    IndexedVerifiedFinding,
+    revalidate_candidate_analysis_output,
+)
 from datasense.orchestration.exceptions import (
     OrchestrationInputError,
+    OrchestrationIntegrityError,
+    OrchestrationStateError,
     OrchestrationVerificationError,
 )
 from datasense.orchestration.investigation_models import (
+    DEFAULT_FLOAT_ABS_TOLERANCE,
+    DEFAULT_FLOAT_REL_TOLERANCE,
     MAX_INVESTIGATION_LIMITATION_LENGTH,
     MAX_INVESTIGATION_LIMITATIONS,
     MAX_RENDERED_STATEMENT_LENGTH,
@@ -71,6 +83,7 @@ from datasense.orchestration.investigation_models import (
     revalidate_investigation_config,
 )
 from datasense.tools.context import AnalyticalToolContext
+from datasense.tools.exceptions import ToolEvidenceStoreLimitError
 
 
 def _fail_verification(
@@ -655,159 +668,281 @@ def _append_unique_limitation(
         target.append(clean)
 
 
-def verify_candidate_output(
-    candidate: CandidateInvestigationOutput,
+_CANONICAL_CLAIM_REJECTION_MESSAGES: dict[str, str] = {
+    "unknown_evidence_id": (
+        "Candidate claim referenced an evidence_id not retained in this investigation."
+    ),
+    "unknown_evidence_column": (
+        "Candidate claim referenced a column not present in the authoritative evidence."
+    ),
+    "invalid_evidence_row_index": (
+        "Candidate claim row_index is out of bounds for the authoritative evidence."
+    ),
+    "ambiguous_scalar_evidence": (
+        "scalar_value claims require an unambiguous single-row, non-truncated result."
+    ),
+    "unknown_row_key_column": (
+        "Claim referenced a row_key_column not present in the authoritative EvidenceRecord."
+    ),
+    "row_key_mismatch": ("Claim row_key_value did not match the authoritative EvidenceRecord row."),
+    "ambiguous_row_key": (
+        "Claim row_key_value matched multiple rows in the authoritative EvidenceRecord."
+    ),
+    "truncated_ranking_evidence": (
+        "top_ranked_cell claims require non-truncated authoritative evidence."
+    ),
+    "precision_limited_ranking_evidence": (
+        "top_ranked_cell claims cannot be certified when precision limitations apply."
+    ),
+    "invalid_rank_direction": (
+        "top_ranked_cell claims require an explicit asc or desc rank_direction."
+    ),
+    "missing_or_mismatched_order_by": (
+        "top_ranked_cell requires evidence explicitly ordered by the claimed column and direction."
+    ),
+    "null_top_ranked_value": ("top_ranked_cell cannot certify a NULL top-ranked value."),
+    "tied_top_ranked_value": (
+        "Authoritative evidence contains tied top-ranked values; unique rank cannot be certified."
+    ),
+    "unverifiable_top_rank_ties": (
+        "top_ranked_cell cannot certify unique rank 1 from a LIMIT 1 query because ties are "
+        "unobservable."
+    ),
+    "ranking_order_inconsistent": (
+        "Authoritative evidence rows contradict the claimed top rank order."
+    ),
+    "non_comparable_ranking_values": (
+        "Authoritative evidence column values could not be deterministically ranked."
+    ),
+    "claim_value_mismatch": (
+        "Candidate claimed value did not match the authoritative EvidenceRecord value."
+    ),
+}
+
+
+def _fail_integrity(
+    reason: str,
+    message: str,
     *,
+    claim_index: int | None = None,
+) -> OrchestrationIntegrityError:
+    details: dict[str, Any] = {"reason": reason}
+    if claim_index is not None:
+        details["claim_index"] = claim_index
+    err = OrchestrationIntegrityError(message, details=details)
+    err.__cause__ = None
+    err.__context__ = None
+    return err
+
+
+def _verify_authoritative_evidence_integrity(
+    evidence: Any,
+    *,
+    expected_evidence_id: str,
     context: AnalyticalToolContext,
-    config: InvestigationConfig | None = None,
-) -> VerifiedInvestigationOutcome:
-    """Deterministically verify model candidate claims against authoritative EvidenceRecords.
+    claim_index: int,
+    fatal_on_dataset_mismatch: bool,
+) -> EvidenceRecord:
+    """Verify authoritative EvidenceRecord structural integrity, evidence_id, and dataset identity.
 
-    Raises:
-        OrchestrationInputError: If `context` or `config` is invalid.
-        OrchestrationOutputError: If `candidate` fails independent strict schema revalidation.
-        OrchestrationVerificationError: If any claim cannot be verified against authoritative
-            evidence retained in `context`.
+    Always fails closed when an authoritative EvidenceRecord in `AnalyticalToolContext` is
+    corrupt, bypass-constructed, has a mismatched `evidence_id`, contains non-finite values, or
+    has inconsistent row/column structure. When `fatal_on_dataset_mismatch=True` (Phase 3.3
+    claim-level path), a dataset identity mismatch raises fatal `OrchestrationIntegrityError`
+    (never downgraded to a claim rejection); when `False` (Phase 2 fail-closed path), it raises
+    `OrchestrationVerificationError(reason='evidence_dataset_mismatch')` to preserve exact
+    Phase 2 API semantics.
     """
-    if not isinstance(context, AnalyticalToolContext):
-        raise OrchestrationInputError(
-            "verify_candidate_output requires a valid AnalyticalToolContext.",
-            details={"reason": "invalid_tool_context"},
-        )
-    validated_config = (
-        InvestigationConfig() if config is None else revalidate_investigation_config(config)
-    )
-    validated_candidate = revalidate_candidate_output(candidate)
-
-    if validated_candidate.answer_status == "answered" and not validated_candidate.candidate_claims:
-        raise _fail_verification(
-            "missing_verifiable_claims",
-            "An 'answered' investigation requires at least one deterministically verified claim.",
+    corrupt = False
+    validated_ev: EvidenceRecord | None = None
+    try:
+        ev_payload = AnalyticalToolContext._extract_verified_evidence_payload(evidence)
+        validated_ev = EvidenceRecord.model_validate(ev_payload)
+    except (ToolEvidenceStoreLimitError, Exception):
+        corrupt = True
+    if corrupt or validated_ev is None:
+        raise _fail_integrity(
+            "corrupt_authoritative_evidence",
+            "Authoritative EvidenceRecord failed structural integrity verification.",
+            claim_index=claim_index,
         )
 
-    verified_findings: list[VerifiedAnalyticalFinding] = []
-    cited_evidence_map: dict[str, EvidenceRecord] = {}
-    deterministic_caveats: list[str] = []
+    if validated_ev.evidence_id != expected_evidence_id:
+        raise _fail_integrity(
+            "corrupt_authoritative_evidence",
+            "Authoritative EvidenceRecord evidence_id did not match requested evidence_id.",
+            claim_index=claim_index,
+        )
 
-    for idx, claim in enumerate(validated_candidate.candidate_claims):
-        evidence = context.get_evidence(claim.evidence_id)
-        if evidence is None:
-            raise _fail_verification(
-                "unknown_evidence_id",
-                "Candidate claim referenced an evidence_id not retained in this investigation.",
-                claim_index=idx,
+    expected_cols = {col.name for col in validated_ev.result.columns}
+    if len(validated_ev.result.rows) != validated_ev.result.returned_row_count:
+        raise _fail_integrity(
+            "corrupt_authoritative_evidence",
+            "Authoritative EvidenceRecord row count did not match stored rows.",
+            claim_index=claim_index,
+        )
+    for row in validated_ev.result.rows:
+        if set(row.keys()) != expected_cols:
+            raise _fail_integrity(
+                "corrupt_authoritative_evidence",
+                "Authoritative EvidenceRecord row keys did not match declared ResultColumns.",
+                claim_index=claim_index,
             )
 
-        if (
-            evidence.dataset_fingerprint != context.dataset_fingerprint
-            or evidence.dataset_profile_id != context.dataset_profile_id
-        ):
-            raise _fail_verification(
+    if (
+        validated_ev.dataset_fingerprint != context.dataset_fingerprint
+        or validated_ev.dataset_profile_id != context.dataset_profile_id
+    ):
+        if fatal_on_dataset_mismatch:
+            raise _fail_integrity(
                 "evidence_dataset_mismatch",
                 "Authoritative evidence dataset identity did not match active investigation.",
-                claim_index=idx,
+                claim_index=claim_index,
             )
-
-        col_meta = _find_result_column(evidence, claim.column)
-        if col_meta is None:
-            raise _fail_verification(
-                "unknown_evidence_column",
-                "Candidate claim referenced a column not present in the authoritative evidence.",
-                claim_index=idx,
-            )
-
-        if (
-            evidence.result.returned_row_count == 0
-            or claim.row_index < 0
-            or claim.row_index >= len(evidence.result.rows)
-        ):
-            raise _fail_verification(
-                "invalid_evidence_row_index",
-                "Candidate claim row_index is out of bounds for the authoritative evidence.",
-                claim_index=idx,
-            )
-
-        ranking_scope: RankingScope | None = None
-        authoritative_key_value: Any = None
-        query_is_filtered = _query_has_filter_clauses(evidence.executed_query)
-
-        if claim.claim_type is ClaimType.SCALAR_VALUE:
-            if evidence.result.truncated or len(evidence.result.rows) != 1 or claim.row_index != 0:
-                raise _fail_verification(
-                    "ambiguous_scalar_evidence",
-                    "scalar_value claims require an unambiguous single-row, non-truncated result.",
-                    claim_index=idx,
-                )
-        elif claim.claim_type is ClaimType.TABULAR_CELL:
-            authoritative_key_value = _verify_row_key_uniqueness(
-                claim=claim,
-                evidence=evidence,
-                config=validated_config,
-                claim_index=idx,
-            )
-        elif claim.claim_type is ClaimType.TOP_RANKED_CELL:
-            ranking_scope, authoritative_key_value, rank_caveats = _verify_top_ranked_claim(
-                claim=claim,
-                evidence=evidence,
-                col_meta=col_meta,
-                config=validated_config,
-                claim_index=idx,
-            )
-            deterministic_caveats.extend(rank_caveats)
-
-        actual_value = evidence.result.rows[claim.row_index][col_meta.name]
-        if not _compare_typed_value(
-            value_type=claim.value_type,
-            claimed_value=claim.claimed_value,
-            actual_value=actual_value,
-            column_meta=col_meta,
-            config=validated_config,
-        ):
-            raise _fail_verification(
-                "claim_value_mismatch",
-                "Candidate claimed value did not match the authoritative EvidenceRecord value.",
-                claim_index=idx,
-            )
-
-        # Normalize verified_value for float columns that stored an exact int in mixed/float.
-        verified_val: bool | int | float | str | None = actual_value
-        if claim.value_type is ClaimValueType.FLOAT and type(actual_value) is int:
-            verified_val = float(actual_value)
-
-        cited_evidence_map.setdefault(evidence.evidence_id, evidence)
-        verified_findings.append(
-            VerifiedAnalyticalFinding(
-                claim_type=claim.claim_type,
-                label=claim.label,
-                evidence_id=evidence.evidence_id,
-                operation_type=evidence.operation_type,
-                column=claim.column,
-                row_index=claim.row_index,
-                row_key_column=claim.row_key_column,
-                row_key_value=authoritative_key_value,
-                rank_direction=claim.rank_direction,
-                ranking_scope=ranking_scope,
-                value_type=claim.value_type,
-                verified_value=verified_val,
-                rendered_statement=_render_verified_statement(
-                    claim=claim,
-                    verified_value=verified_val,
-                    authoritative_row_key_value=authoritative_key_value,
-                    ranking_scope=ranking_scope,
-                    query_is_filtered=query_is_filtered,
-                ),
-                evidence_truncated=evidence.result.truncated,
-                evidence_warnings=list(evidence.warnings),
-                precision_limitations=list(evidence.precision_limitations),
-            )
+        raise _fail_verification(
+            "evidence_dataset_mismatch",
+            "Authoritative evidence dataset identity did not match active investigation.",
+            claim_index=claim_index,
         )
 
+    return validated_ev
+
+
+def _verify_single_claim(
+    *,
+    claim: CandidateEvidenceClaim,
+    claim_index: int,
+    context: AnalyticalToolContext,
+    config: InvestigationConfig,
+    fatal_on_dataset_mismatch: bool,
+) -> tuple[VerifiedAnalyticalFinding, EvidenceRecord, list[str]]:
+    """Verify a single `CandidateEvidenceClaim` against authoritative `AnalyticalToolContext`.
+
+    Shared core primitive used by both Phase 2 fail-closed `verify_candidate_output()` and
+    Phase 3.3 claim-level `verify_candidate_analysis_claims()`.
+    """
+    raw_evidence = context.get_evidence(claim.evidence_id)
+    if raw_evidence is None:
+        raise _fail_verification(
+            "unknown_evidence_id",
+            "Candidate claim referenced an evidence_id not retained in this investigation.",
+            claim_index=claim_index,
+        )
+
+    evidence = _verify_authoritative_evidence_integrity(
+        raw_evidence,
+        expected_evidence_id=claim.evidence_id,
+        context=context,
+        claim_index=claim_index,
+        fatal_on_dataset_mismatch=fatal_on_dataset_mismatch,
+    )
+
+    col_meta = _find_result_column(evidence, claim.column)
+    if col_meta is None:
+        raise _fail_verification(
+            "unknown_evidence_column",
+            "Candidate claim referenced a column not present in the authoritative evidence.",
+            claim_index=claim_index,
+        )
+
+    if (
+        evidence.result.returned_row_count == 0
+        or claim.row_index < 0
+        or claim.row_index >= len(evidence.result.rows)
+    ):
+        raise _fail_verification(
+            "invalid_evidence_row_index",
+            "Candidate claim row_index is out of bounds for the authoritative evidence.",
+            claim_index=claim_index,
+        )
+
+    ranking_scope: RankingScope | None = None
+    authoritative_key_value: Any = None
+    query_is_filtered = _query_has_filter_clauses(evidence.executed_query)
+    extra_caveats: list[str] = []
+
+    if claim.claim_type is ClaimType.SCALAR_VALUE:
+        if evidence.result.truncated or len(evidence.result.rows) != 1 or claim.row_index != 0:
+            raise _fail_verification(
+                "ambiguous_scalar_evidence",
+                "scalar_value claims require an unambiguous single-row, non-truncated result.",
+                claim_index=claim_index,
+            )
+    elif claim.claim_type is ClaimType.TABULAR_CELL:
+        authoritative_key_value = _verify_row_key_uniqueness(
+            claim=claim,
+            evidence=evidence,
+            config=config,
+            claim_index=claim_index,
+        )
+    elif claim.claim_type is ClaimType.TOP_RANKED_CELL:
+        ranking_scope, authoritative_key_value, rank_caveats = _verify_top_ranked_claim(
+            claim=claim,
+            evidence=evidence,
+            col_meta=col_meta,
+            config=config,
+            claim_index=claim_index,
+        )
+        extra_caveats.extend(rank_caveats)
+
+    actual_value = evidence.result.rows[claim.row_index][col_meta.name]
+    if not _compare_typed_value(
+        value_type=claim.value_type,
+        claimed_value=claim.claimed_value,
+        actual_value=actual_value,
+        column_meta=col_meta,
+        config=config,
+    ):
+        raise _fail_verification(
+            "claim_value_mismatch",
+            "Candidate claimed value did not match the authoritative EvidenceRecord value.",
+            claim_index=claim_index,
+        )
+
+    # Normalize verified_value for float columns that stored an exact int in mixed/float.
+    verified_val: bool | int | float | str | None = actual_value
+    if claim.value_type is ClaimValueType.FLOAT and type(actual_value) is int:
+        verified_val = float(actual_value)
+
+    finding = VerifiedAnalyticalFinding(
+        claim_type=claim.claim_type,
+        label=claim.label,
+        evidence_id=evidence.evidence_id,
+        operation_type=evidence.operation_type,
+        column=claim.column,
+        row_index=claim.row_index,
+        row_key_column=claim.row_key_column,
+        row_key_value=authoritative_key_value,
+        rank_direction=claim.rank_direction,
+        ranking_scope=ranking_scope,
+        value_type=claim.value_type,
+        verified_value=verified_val,
+        rendered_statement=_render_verified_statement(
+            claim=claim,
+            verified_value=verified_val,
+            authoritative_row_key_value=authoritative_key_value,
+            ranking_scope=ranking_scope,
+            query_is_filtered=query_is_filtered,
+        ),
+        evidence_truncated=evidence.result.truncated,
+        evidence_warnings=list(evidence.warnings),
+        precision_limitations=list(evidence.precision_limitations),
+    )
+    return finding, evidence, extra_caveats
+
+
+def _collect_cited_evidence_and_limitations(
+    *,
+    cited_evidence_map: dict[str, EvidenceRecord],
+    initial_limitations: list[str],
+    deterministic_caveats: list[str],
+) -> tuple[list[EvidenceReferenceSummary], list[EvidenceRecord], list[str]]:
     evidence_references: list[EvidenceReferenceSummary] = []
     evidence_records: list[EvidenceRecord] = []
     combined_limitations: list[str] = []
     seen_limitations: set[str] = set()
 
-    for lim in validated_candidate.limitations:
+    for lim in initial_limitations:
         _append_unique_limitation(combined_limitations, seen_limitations, lim)
     for caveat in deterministic_caveats:
         _append_unique_limitation(combined_limitations, seen_limitations, caveat)
@@ -847,6 +982,68 @@ def verify_candidate_output(
                 f"Evidence {ev.evidence_id} precision limitation: {plim}",
             )
 
+    return evidence_references, evidence_records, combined_limitations
+
+
+def verify_candidate_output(
+    candidate: CandidateInvestigationOutput,
+    *,
+    context: AnalyticalToolContext,
+    config: InvestigationConfig | None = None,
+) -> VerifiedInvestigationOutcome:
+    """Deterministically verify model candidate claims against authoritative EvidenceRecords.
+
+    Preserves the Phase 2.4.5 fail-closed contract: ANY invalid claim raises
+    `OrchestrationVerificationError`.
+
+    Raises:
+        OrchestrationInputError: If `context` or `config` is invalid.
+        OrchestrationOutputError: If `candidate` fails independent strict schema revalidation.
+        OrchestrationVerificationError: If any claim cannot be verified against authoritative
+            evidence retained in `context`.
+        OrchestrationIntegrityError: If authoritative evidence in `context` is structurally
+            corrupt.
+    """
+    if not isinstance(context, AnalyticalToolContext):
+        raise OrchestrationInputError(
+            "verify_candidate_output requires a valid AnalyticalToolContext.",
+            details={"reason": "invalid_tool_context"},
+        )
+    validated_config = (
+        InvestigationConfig() if config is None else revalidate_investigation_config(config)
+    )
+    validated_candidate = revalidate_candidate_output(candidate)
+
+    if validated_candidate.answer_status == "answered" and not validated_candidate.candidate_claims:
+        raise _fail_verification(
+            "missing_verifiable_claims",
+            "An 'answered' investigation requires at least one deterministically verified claim.",
+        )
+
+    verified_findings: list[VerifiedAnalyticalFinding] = []
+    cited_evidence_map: dict[str, EvidenceRecord] = {}
+    deterministic_caveats: list[str] = []
+
+    for idx, claim in enumerate(validated_candidate.candidate_claims):
+        finding, evidence, caveats = _verify_single_claim(
+            claim=claim,
+            claim_index=idx,
+            context=context,
+            config=validated_config,
+            fatal_on_dataset_mismatch=False,
+        )
+        deterministic_caveats.extend(caveats)
+        cited_evidence_map.setdefault(evidence.evidence_id, evidence)
+        verified_findings.append(finding)
+
+    evidence_references, evidence_records, combined_limitations = (
+        _collect_cited_evidence_and_limitations(
+            cited_evidence_map=cited_evidence_map,
+            initial_limitations=validated_candidate.limitations,
+            deterministic_caveats=deterministic_caveats,
+        )
+    )
+
     return VerifiedInvestigationOutcome(
         answer_status=validated_candidate.answer_status,
         dataset_fingerprint=context.dataset_fingerprint,
@@ -857,4 +1054,198 @@ def verify_candidate_output(
         limitations=combined_limitations,
         verification_scope_notice=VERIFICATION_SCOPE_NOTICE,
         unverified_model_narrative=validated_candidate.unverified_narrative,
+    )
+
+
+def verify_candidate_analysis_claims(
+    candidate: CandidateAnalysisOutput,
+    *,
+    context: AnalyticalToolContext,
+    round_number: int = 1,
+    valid_plan_step_ids: frozenset[str] | None = None,
+    float_abs_tolerance: float = DEFAULT_FLOAT_ABS_TOLERANCE,
+    float_rel_tolerance: float = DEFAULT_FLOAT_REL_TOLERANCE,
+    allow_released_context: bool = False,
+) -> DeterministicVerificationResult:
+    """Deterministically verify Phase 3.3 Data Analyst candidate claims individually.
+
+    Semantics:
+    - Uses the exact same `_verify_single_claim()` verification rules as Phase 2
+      `verify_candidate_output()` (zero weakening of typed equality, exact integer/decimal
+      handling, null/bool/temporal distinctions, ranking/truncation safeguards, or authoritative
+      evidence lookup).
+    - Separates individually accepted findings (`IndexedVerifiedFinding` with round-local IDs
+      `"F1"`, `"F2"`, ... and composite cross-round reference `(round_number, finding_id)`) from
+      individually rejected claims (`ClaimRejectionRecord` with allowlisted sanitized reasons
+      and canonical messages).
+    - Fatal integrity failures are NEVER downgraded to ordinary rejected claims:
+      - Invalid `context` -> `OrchestrationInputError`.
+      - Released `context` (unless `allow_released_context=True`) or closed session ->
+        `OrchestrationStateError`.
+      - Malformed/bypass-constructed top-level `candidate` -> `OrchestrationOutputError`.
+      - Corrupt authoritative `EvidenceRecord` (including mismatched `evidence_id` or non-finite
+        values) or dataset identity mismatch -> `OrchestrationIntegrityError`.
+      - Unexpected internal verification exception -> `OrchestrationIntegrityError`.
+    - `effective_answer_status` is strictly a deterministic provisional status (NOT semantic
+      completeness): when zero claims are verified, `"answered"` is downgraded to
+      `"insufficient_evidence"`. Having `effective_answer_status == "answered"` establishes
+      factual support for accepted claims only, never that the full user question was answered.
+    """
+    if not isinstance(context, AnalyticalToolContext):
+        raise OrchestrationInputError(
+            "verify_candidate_analysis_claims requires a valid AnalyticalToolContext.",
+            details={"reason": "invalid_tool_context"},
+        )
+    if not isinstance(allow_released_context, bool):
+        raise OrchestrationInputError(
+            "allow_released_context must be a boolean.",
+            details={"reason": "invalid_verification_config"},
+        )
+    if not allow_released_context and context.is_released:
+        raise OrchestrationStateError(
+            "Cannot run active claim verification against a released AnalyticalToolContext.",
+            details={"reason": "context_released"},
+        )
+    if not allow_released_context and context.is_session_closed:
+        raise OrchestrationStateError(
+            "Cannot run active claim verification against a closed AnalyticalSession.",
+            details={"reason": "session_closed"},
+        )
+    if (
+        isinstance(round_number, bool)
+        or not isinstance(round_number, int)
+        or round_number
+        not in (
+            1,
+            2,
+        )
+    ):
+        raise OrchestrationInputError(
+            "round_number must be 1 or 2.",
+            details={"reason": "invalid_verification_config"},
+        )
+
+    tol_config_err = False
+    comparison_config: InvestigationConfig | None = None
+    try:
+        comparison_config = InvestigationConfig(
+            float_abs_tolerance=float_abs_tolerance,
+            float_rel_tolerance=float_rel_tolerance,
+        )
+    except Exception:
+        tol_config_err = True
+    if tol_config_err or comparison_config is None:
+        raise OrchestrationInputError(
+            "Invalid floating-point comparison tolerance configuration.",
+            details={"reason": "invalid_verification_config"},
+        )
+
+    validated_candidate = revalidate_candidate_analysis_output(
+        candidate,
+        valid_plan_step_ids=valid_plan_step_ids,
+    )
+
+    verified_findings: list[IndexedVerifiedFinding] = []
+    rejected_claims: list[ClaimRejectionRecord] = []
+    cited_evidence_map: dict[str, EvidenceRecord] = {}
+    deterministic_caveats: list[str] = []
+
+    for idx, claim in enumerate(validated_candidate.candidate_claims):
+        rejection_reason: str | None = None
+        unexpected_err = False
+        try:
+            finding, evidence, caveats = _verify_single_claim(
+                claim=claim,
+                claim_index=idx,
+                context=context,
+                config=comparison_config,
+                fatal_on_dataset_mismatch=True,
+            )
+        except OrchestrationIntegrityError:
+            raise
+        except OrchestrationVerificationError as exc:
+            raw_reason = exc.details.get("reason")
+            if isinstance(raw_reason, str) and raw_reason in ALLOWED_CLAIM_REJECTION_REASONS:
+                rejection_reason = raw_reason
+            else:
+                unexpected_err = True
+        except Exception:
+            unexpected_err = True
+
+        if unexpected_err:
+            raise _fail_integrity(
+                "verification_internal_error",
+                "Unexpected internal failure during deterministic claim verification.",
+                claim_index=idx,
+            )
+
+        if rejection_reason is not None:
+            rejected_claims.append(
+                ClaimRejectionRecord(
+                    claim_index=idx,
+                    label=claim.label,
+                    evidence_id=claim.evidence_id,
+                    reason=rejection_reason,
+                    message=_CANONICAL_CLAIM_REJECTION_MESSAGES[rejection_reason],
+                )
+            )
+            continue
+
+        finding_id = f"F{len(verified_findings) + 1}"
+        deterministic_caveats.extend(caveats)
+        cited_evidence_map.setdefault(evidence.evidence_id, evidence)
+        verified_findings.append(
+            IndexedVerifiedFinding(
+                round_number=round_number,
+                finding_id=finding_id,
+                claim_index=idx,
+                finding=finding,
+            )
+        )
+
+    effective_status = validated_candidate.answer_status
+    if len(verified_findings) == 0 and effective_status == "answered":
+        effective_status = "insufficient_evidence"
+        deterministic_caveats.append(
+            "Zero candidate claims passed deterministic verification; candidate 'answered' "
+            "status was downgraded to 'insufficient_evidence'."
+        )
+    elif rejected_claims:
+        deterministic_caveats.append(
+            f"{len(rejected_claims)} candidate claim(s) failed deterministic verification and "
+            "were excluded from verified_findings."
+        )
+    if validated_candidate.unanswered_aspects and effective_status == "answered":
+        deterministic_caveats.append(
+            "Candidate analysis reported unanswered_aspects; deterministic "
+            "effective_answer_status reflects factual support of accepted claims only, "
+            "not full semantic completeness."
+        )
+
+    evidence_references, evidence_records, combined_limitations = (
+        _collect_cited_evidence_and_limitations(
+            cited_evidence_map=cited_evidence_map,
+            initial_limitations=[],
+            deterministic_caveats=deterministic_caveats,
+        )
+    )
+
+    all_verified = len(verified_findings) > 0 and len(rejected_claims) == 0
+
+    return DeterministicVerificationResult(
+        round_number=round_number,
+        dataset_fingerprint=context.dataset_fingerprint,
+        dataset_profile_id=context.dataset_profile_id,
+        candidate_answer_status=validated_candidate.answer_status,
+        effective_answer_status=effective_status,
+        verified_findings=tuple(verified_findings),
+        rejected_claims=tuple(rejected_claims),
+        evidence_references=tuple(evidence_references),
+        evidence_records=tuple(evidence_records),
+        accepted_claim_count=len(verified_findings),
+        rejected_claim_count=len(rejected_claims),
+        total_claims_evaluated=len(validated_candidate.candidate_claims),
+        all_claims_verified=all_verified,
+        deterministic_limitations=tuple(combined_limitations),
+        verification_scope_notice=VERIFICATION_SCOPE_NOTICE,
     )

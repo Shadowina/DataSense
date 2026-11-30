@@ -38,6 +38,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from datasense.analytics.models import (
+    DatasetSchema,
     EvidenceRecord,
     ExecutionPolicyMetadata,
     QueryResult,
@@ -46,6 +47,7 @@ from datasense.analytics.models import (
     ValidationMetadata,
 )
 from datasense.analytics.session import AnalyticalSession
+from datasense.profiling.models import DatasetProfile
 from datasense.tools.config import (
     AnalyticalToolName,
     ToolExecutionConfig,
@@ -660,6 +662,29 @@ class AnalyticalToolContext:
         """Return defensive deep-copy snapshots of all retained EvidenceRecords in order."""
         with self._lock:
             return [record.model_copy(deep=True) for record in self._evidence_by_id.values()]
+
+    def list_evidence_ids(self) -> tuple[str, ...]:
+        """Return an immutable insertion-ordered tuple of retained evidence IDs."""
+        with self._lock:
+            return tuple(self._evidence_by_id.keys())
+
+    def get_dataset_profile(self) -> DatasetProfile:
+        """Return a defensive copy of the bound session's DatasetProfile while active & open."""
+        with self._lock:
+            if self._released:
+                raise ToolBudgetExceededError(ToolErrorCode.CONTEXT_RELEASED)
+            if self._session.is_closed:
+                raise ToolSessionError("Bound AnalyticalSession is closed.")
+            return self._session.profile
+
+    def get_dataset_schema(self) -> DatasetSchema:
+        """Return a defensive deep copy of the bound session's DatasetSchema while active & open."""
+        with self._lock:
+            if self._released:
+                raise ToolBudgetExceededError(ToolErrorCode.CONTEXT_RELEASED)
+            if self._session.is_closed:
+                raise ToolSessionError("Bound AnalyticalSession is closed.")
+            return self._session.schema
 
     def get_counters(self) -> ToolBudgetCounters:
         """Return an immutable snapshot of deterministic execution counters."""

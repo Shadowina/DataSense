@@ -1,16 +1,42 @@
-"""CrewAI orchestration package (Phases 2.3.3–2.3.4 smoke, 2.4.5 harness, 3.2 planner).
+"""CrewAI orchestration package (Phases 2.3.3–2.3.4 smoke, 2.4.5 harness, 3.2–3.3 stages).
 
 Importing `datasense.orchestration` does NOT import CrewAI, read credentials, touch the
 filesystem, or initiate provider requests.
 """
 
+from datasense.orchestration.analysis_models import (
+    ALLOWED_CLAIM_REJECTION_REASONS,
+    DEFAULT_ANALYST_MAX_ITER,
+    MAX_ANALYST_MAX_ITER,
+    MAX_UNANSWERED_ASPECT_LENGTH,
+    MAX_UNANSWERED_ASPECTS,
+    MIN_ANALYST_MAX_ITER,
+    AnalystStageConfig,
+    AnalystStageMetrics,
+    CandidateAnalysisOutput,
+    ClaimRejectionRecord,
+    DataAnalystStageResult,
+    DeterministicVerificationResult,
+    IndexedVerifiedFinding,
+    revalidate_analyst_stage_config,
+    revalidate_candidate_analysis_output,
+)
+from datasense.orchestration.analyst_stage import (
+    ANALYST_AGENT_BACKSTORY,
+    ANALYST_AGENT_GOAL,
+    ANALYST_AGENT_ROLE,
+    run_data_analyst_stage,
+)
 from datasense.orchestration.analytical_harness import (
     ANALYTICAL_HARNESS_AGENT_BACKSTORY,
     ANALYTICAL_HARNESS_AGENT_GOAL,
     ANALYTICAL_HARNESS_AGENT_ROLE,
     run_analytical_investigation,
 )
-from datasense.orchestration.evidence_verifier import verify_candidate_output
+from datasense.orchestration.evidence_verifier import (
+    verify_candidate_analysis_claims,
+    verify_candidate_output,
+)
 from datasense.orchestration.exceptions import (
     OrchestrationAuthenticationError,
     OrchestrationBudgetExceededError,
@@ -83,6 +109,8 @@ from datasense.orchestration.models import (
 )
 from datasense.orchestration.plan_validator import (
     PLAN_STRUCTURAL_SCOPE_NOTE,
+    derive_stage_permitted_tools,
+    revalidate_validated_plan,
     validate_investigation_plan,
 )
 from datasense.orchestration.planner_stage import (
@@ -134,16 +162,22 @@ __all__ = [
     "AGENT_BACKSTORY",
     "AGENT_GOAL",
     "AGENT_ROLE",
+    "ALLOWED_CLAIM_REJECTION_REASONS",
+    "ANALYST_AGENT_BACKSTORY",
+    "ANALYST_AGENT_GOAL",
+    "ANALYST_AGENT_ROLE",
     "ANALYTICAL_HARNESS_AGENT_BACKSTORY",
     "ANALYTICAL_HARNESS_AGENT_GOAL",
     "ANALYTICAL_HARNESS_AGENT_ROLE",
     "APPROVED_PLANNING_TOOL_ORDER",
+    "DEFAULT_ANALYST_MAX_ITER",
     "DEFAULT_FLOAT_ABS_TOLERANCE",
     "DEFAULT_FLOAT_REL_TOLERANCE",
     "DEFAULT_INVESTIGATION_MAX_ITER",
     "DEFAULT_MAX_DATASET_CONTEXT_BYTES",
     "DEFAULT_MAX_PLAN_STEPS",
     "DEFAULT_PLANNER_MAX_ITER",
+    "MAX_ANALYST_MAX_ITER",
     "MAX_BOUNDED_COLUMN_NAME_LENGTH",
     "MAX_BOUNDED_CONTEXT_COLUMNS",
     "MAX_BOUNDED_WARNINGS",
@@ -170,6 +204,9 @@ __all__ = [
     "MAX_SUGGESTED_ANALYSES",
     "MAX_SUGGESTED_ANALYSIS_LENGTH",
     "MAX_SUMMARY_LENGTH",
+    "MAX_UNANSWERED_ASPECTS",
+    "MAX_UNANSWERED_ASPECT_LENGTH",
+    "MIN_ANALYST_MAX_ITER",
     "MIN_COLUMNS",
     "MIN_DATASET_CONTEXT_BYTES",
     "MIN_LIMITATIONS",
@@ -181,22 +218,29 @@ __all__ = [
     "PLANNER_AGENT_ROLE",
     "PLAN_STRUCTURAL_SCOPE_NOTE",
     "VERIFICATION_SCOPE_NOTICE",
+    "AnalystStageConfig",
+    "AnalystStageMetrics",
     "AnalyticalInvestigationFlowState",
     "BoundedColumnSummary",
     "BoundedDatasetContext",
     "BoundedQualityWarningSummary",
+    "CandidateAnalysisOutput",
     "CandidateEvidenceClaim",
     "CandidateInvestigationOutput",
     "CandidateInvestigationPlan",
+    "ClaimRejectionRecord",
     "ClaimType",
     "ClaimValueType",
+    "DataAnalystStageResult",
     "DatasetAssessment",
     "DatasetAssessmentFlowState",
     "DatasetDescription",
+    "DeterministicVerificationResult",
     "EvidenceReferenceSummary",
     "ExpectedStepOutputType",
     "FlowExecutionStatus",
     "FlowFailureInfo",
+    "IndexedVerifiedFinding",
     "InvestigationConfig",
     "InvestigationExecutionMetrics",
     "InvestigationQuestionInput",
@@ -227,17 +271,23 @@ __all__ = [
     "VerifiedAnalyticalFinding",
     "VerifiedInvestigationOutcome",
     "build_bounded_dataset_context",
+    "derive_stage_permitted_tools",
+    "revalidate_analyst_stage_config",
     "revalidate_bounded_dataset_context",
+    "revalidate_candidate_analysis_output",
     "revalidate_candidate_output",
     "revalidate_candidate_plan",
     "revalidate_investigation_config",
     "revalidate_investigation_flow_state",
     "revalidate_investigation_input",
     "revalidate_planner_config",
+    "revalidate_validated_plan",
     "run_analytical_investigation",
+    "run_data_analyst_stage",
     "run_dataset_assessment",
     "run_dataset_assessment_flow",
     "run_investigation_planner",
     "validate_investigation_plan",
+    "verify_candidate_analysis_claims",
     "verify_candidate_output",
 ]

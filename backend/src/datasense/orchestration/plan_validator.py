@@ -27,7 +27,9 @@ from datasense.orchestration.exceptions import (
     OrchestrationOutputError,
     OrchestrationPlanningError,
 )
+from datasense.orchestration.models import _extract_strict_model_payload
 from datasense.orchestration.planning_models import (
+    APPROVED_PLANNING_TOOL_ORDER,
     MAX_VALIDATION_NOTES,
     OPERATION_TO_ANALYTICAL_TOOL,
     BoundedColumnSummary,
@@ -37,12 +39,15 @@ from datasense.orchestration.planning_models import (
     PlanDecision,
     PlannedOperationCategory,
     PlannerConfig,
+    PlanStep,
     ValidatedInvestigationPlan,
     ValidatedPlanStep,
+    _validate_enabled_tools_input,
     revalidate_bounded_dataset_context,
     revalidate_candidate_plan,
     revalidate_planner_config,
 )
+from datasense.tools.config import AnalyticalToolName
 
 PLAN_STRUCTURAL_SCOPE_NOTE = (
     "Deterministic plan validation verifies schema alignment, enabled analytical operations, "
@@ -473,3 +478,272 @@ def validate_investigation_plan(
         enabled_tools=clean_config.enabled_tools,
         validation_notes=tuple(validation_notes),
     )
+
+
+def revalidate_validated_plan(
+    plan: ValidatedInvestigationPlan | Any,
+    *,
+    context: BoundedDatasetContext,
+    config: PlannerConfig | None = None,
+    require_executable: bool = True,
+) -> ValidatedInvestigationPlan:
+    """Independently revalidate a `ValidatedInvestigationPlan` at downstream trust boundaries.
+
+    Frozen Pydantic models and tuples alone do NOT protect against `model_construct()` or
+    `model_copy(update=...)` bypasses. This function:
+    1. Revalidates `context` and `config` (`OrchestrationInputError` on bad caller inputs).
+    2. Strictly extracts raw fields from `plan` and every nested `ValidatedPlanStep`
+       (rejecting wrong types, extra/missing fields, and non-tuple/list mutations).
+    3. Reconstructs candidate planning intent (`CandidateInvestigationPlan` / `PlanStep`) and
+       re-runs `validate_investigation_plan()` against the authoritative `context` and `config`
+       rather than duplicating validation logic.
+    4. Verifies exact consistency of every application-owned field (`dataset_fingerprint`,
+       `dataset_profile_id`, `enabled_tools`, per-step resolved `tool_name`, `execution_order`,
+       and `validation_notes`) WITHOUT silently repairing or replacing mismatched fields.
+    5. When `require_executable=True` (default for Data Analyst handoff), rejects
+       `needs_clarification` / `unsupported` plans with `OrchestrationPlanningError` before
+       CrewAI initialization or SDK invocation.
+    """
+    clean_context = revalidate_bounded_dataset_context(context)
+    clean_config = revalidate_planner_config(config)
+
+    if type(plan) is not ValidatedInvestigationPlan:
+        raise OrchestrationPlanningError(
+            "Supplied plan must be a validated ValidatedInvestigationPlan instance.",
+            details={"reason": "invalid_validated_plan_type"},
+        )
+
+    payload, err_kind = _extract_strict_model_payload(plan, ValidatedInvestigationPlan)
+    if err_kind == "unexpected_fields":
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan contained unexpected extra fields.",
+            details={"reason": "unexpected_plan_fields"},
+        )
+    if err_kind == "incomplete_fields" or payload is None:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan is missing required fields.",
+            details={"reason": "incomplete_validated_plan"},
+        )
+
+    # Validate application-owned identity fields strictly without silent repair.
+    if payload.get("dataset_fingerprint") != clean_context.dataset_fingerprint:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan dataset_fingerprint does not match active dataset.",
+            details={"reason": "plan_dataset_fingerprint_mismatch"},
+        )
+    if payload.get("dataset_profile_id") != clean_context.dataset_profile_id:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan dataset_profile_id does not match active dataset.",
+            details={"reason": "plan_dataset_profile_mismatch"},
+        )
+
+    raw_plan_enabled_tools = payload.get("enabled_tools")
+    if not isinstance(raw_plan_enabled_tools, tuple):
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan enabled_tools must be an immutable tuple.",
+            details={"reason": "invalid_validated_plan"},
+        )
+    enabled_tools_err = False
+    plan_enabled_tools: tuple[AnalyticalToolName, ...] = ()
+    try:
+        plan_enabled_tools = _validate_enabled_tools_input(raw_plan_enabled_tools)
+    except ValueError:
+        enabled_tools_err = True
+    if enabled_tools_err:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan contained invalid enabled_tools metadata.",
+            details={"reason": "invalid_validated_plan"},
+        )
+
+    raw_steps = payload.get("steps")
+    raw_exec_order = payload.get("execution_order")
+    raw_limitations = payload.get("limitations")
+    raw_validation_notes = payload.get("validation_notes")
+    if (
+        not isinstance(raw_steps, tuple)
+        or not isinstance(raw_exec_order, tuple)
+        or not isinstance(raw_limitations, tuple)
+        or not isinstance(raw_validation_notes, tuple)
+    ):
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan collections must be immutable tuples.",
+            details={"reason": "invalid_validated_plan"},
+        )
+
+    reconstructed_steps: list[PlanStep] = []
+    supplied_step_tools: list[Any] = []
+    step_payloads_for_check: list[dict[str, Any]] = []
+    for idx, step_obj in enumerate(raw_steps):
+        if type(step_obj) is not ValidatedPlanStep:
+            raise OrchestrationPlanningError(
+                "ValidatedInvestigationPlan contained an invalid step entry.",
+                details={"reason": "invalid_validated_plan", "step_index": idx},
+            )
+        sp, sp_err = _extract_strict_model_payload(step_obj, ValidatedPlanStep)
+        if sp_err is not None or sp is None:
+            raise OrchestrationPlanningError(
+                "ValidatedPlanStep failed strict structural integrity validation.",
+                details={"reason": "invalid_validated_plan", "step_index": idx},
+            )
+        for tuple_field in ("required_columns", "depends_on", "filter_columns"):
+            if not isinstance(sp.get(tuple_field), tuple):
+                raise OrchestrationPlanningError(
+                    "ValidatedPlanStep collection fields must be immutable tuples.",
+                    details={"reason": "invalid_validated_plan", "step_index": idx},
+                )
+        supplied_step_tools.append(sp.get("tool_name"))
+        step_payloads_for_check.append(sp)
+
+        step_invalid = False
+        try:
+            reconstructed_steps.append(
+                PlanStep(
+                    step_id=sp["step_id"],
+                    purpose=sp["purpose"],
+                    operation=sp["operation"],
+                    required_columns=list(sp["required_columns"]),
+                    expected_output_type=sp["expected_output_type"],
+                    depends_on=list(sp["depends_on"]),
+                    filter_columns=list(sp["filter_columns"]),
+                    notes=sp["notes"],
+                )
+            )
+        except Exception:
+            step_invalid = True
+        if step_invalid:
+            raise OrchestrationPlanningError(
+                "ValidatedPlanStep failed independent candidate step reconstruction.",
+                details={"reason": "invalid_validated_plan", "step_index": idx},
+            )
+
+    candidate_invalid = False
+    reconstructed_candidate: CandidateInvestigationPlan | None = None
+    try:
+        reconstructed_candidate = CandidateInvestigationPlan(
+            plan_status=payload["plan_status"],
+            objective=payload["objective"],
+            steps=reconstructed_steps,
+            limitations=list(raw_limitations),
+            clarification_request=payload["clarification_request"],
+            unsupported_reason=payload["unsupported_reason"],
+        )
+    except Exception:
+        candidate_invalid = True
+    if candidate_invalid or reconstructed_candidate is None:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan failed candidate planning invariant reconstruction.",
+            details={"reason": "invalid_validated_plan"},
+        )
+
+    if require_executable and reconstructed_candidate.plan_status != PlanDecision.EXECUTABLE:
+        raise OrchestrationPlanningError(
+            "Data Analyst stage requires an executable ValidatedInvestigationPlan.",
+            details={"reason": "non_executable_plan"},
+        )
+
+    # Intersect plan enabled_tools with current investigation enabled_tools so plan content can
+    # never grant additional tools and any step requiring a tool disabled in either fails closed.
+    intersected_tools = tuple(
+        tool
+        for tool in APPROVED_PLANNING_TOOL_ORDER
+        if tool in clean_config.enabled_tools and tool in plan_enabled_tools
+    )
+    if not intersected_tools:
+        raise OrchestrationPlanningError(
+            "No approved analytical tools remain enabled for this plan and configuration.",
+            details={"reason": "operation_disabled"},
+        )
+
+    effective_config = PlannerConfig(
+        max_plan_steps=clean_config.max_plan_steps,
+        enabled_tools=intersected_tools,
+        max_iter=clean_config.max_iter,
+        fail_fast_on_context_overflow=True,
+        max_context_payload_bytes=clean_config.max_context_payload_bytes,
+    )
+    revalidated = validate_investigation_plan(
+        reconstructed_candidate,
+        context=clean_context,
+        config=effective_config,
+    )
+
+    # Verify exact match of resolved tool_name on every step without silent repair.
+    for idx, (supplied_tool, expected_step) in enumerate(
+        zip(supplied_step_tools, revalidated.steps, strict=True)
+    ):
+        if supplied_tool != expected_step.tool_name:
+            raise OrchestrationPlanningError(
+                "ValidatedPlanStep tool_name does not match its operation category.",
+                details={"reason": "invalid_resolved_tool_mapping", "step_index": idx},
+            )
+
+    # Verify exact deterministic execution_order without silent repair.
+    if raw_exec_order != revalidated.execution_order:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan execution_order is inconsistent with step dependencies.",
+            details={"reason": "inconsistent_execution_order"},
+        )
+
+    # Revalidate the full ValidatedInvestigationPlan model (preserving original validation_notes
+    # and plan_enabled_tools after confirming all bounds and invariants).
+    final_invalid = False
+    try:
+        return ValidatedInvestigationPlan.model_validate(
+            {
+                "plan_status": revalidated.plan_status,
+                "objective": revalidated.objective,
+                "steps": tuple(revalidated.steps),
+                "execution_order": raw_exec_order,
+                "limitations": revalidated.limitations,
+                "clarification_request": revalidated.clarification_request,
+                "unsupported_reason": revalidated.unsupported_reason,
+                "dataset_fingerprint": clean_context.dataset_fingerprint,
+                "dataset_profile_id": clean_context.dataset_profile_id,
+                "enabled_tools": plan_enabled_tools,
+                "validation_notes": raw_validation_notes,
+            }
+        )
+    except Exception:
+        final_invalid = True
+    if final_invalid:
+        raise OrchestrationPlanningError(
+            "ValidatedInvestigationPlan failed final strict schema revalidation.",
+            details={"reason": "invalid_validated_plan"},
+        )
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def derive_stage_permitted_tools(
+    validated_plan: ValidatedInvestigationPlan,
+    *,
+    application_enabled_tools: tuple[AnalyticalToolName, ...] = APPROVED_PLANNING_TOOL_ORDER,
+    allow_supporting_inspect_schema: bool = True,
+) -> tuple[AnalyticalToolName, ...]:
+    """Derive the least-privilege analytical tool subset permitted for a Data Analyst stage.
+
+    Policy:
+    - Collects only the resolved `tool_name`s referenced by `validated_plan.steps`.
+    - Optionally adds read-only `inspect_schema` ONLY when `allow_supporting_inspect_schema=True`
+      AND `inspect_schema` is explicitly allowed by BOTH `application_enabled_tools` and
+      `validated_plan.enabled_tools`.
+    - Intersects strictly with `application_enabled_tools` and `validated_plan.enabled_tools` in
+      canonical `APPROVED_PLANNING_TOOL_ORDER`; model-generated plan content can only narrow
+      tool permissions and can NEVER broaden them.
+    """
+    app_set = set(_validate_enabled_tools_input(application_enabled_tools))
+    plan_enabled_set = set(validated_plan.enabled_tools)
+    allowed_set = app_set & plan_enabled_set
+
+    needed: set[AnalyticalToolName] = {step.tool_name for step in validated_plan.steps}
+    if allow_supporting_inspect_schema and AnalyticalToolName.INSPECT_SCHEMA in allowed_set:
+        needed.add(AnalyticalToolName.INSPECT_SCHEMA)
+
+    permitted = tuple(
+        tool for tool in APPROVED_PLANNING_TOOL_ORDER if tool in needed and tool in allowed_set
+    )
+    if not permitted:
+        raise OrchestrationPlanningError(
+            "No permitted analytical tools could be derived for the validated plan.",
+            details={"reason": "operation_disabled"},
+        )
+    return permitted
