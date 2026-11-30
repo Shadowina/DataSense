@@ -3,13 +3,13 @@
 ## Core rule
 Do not create an agent for work that deterministic code can perform more accurately, cheaply, and reproducibly. Dataset profiling, arithmetic, SQL execution, and chart validation are tools/services, not agents.
 
-## Roles *(Proposed Phase 3.1 contracts — Not Implemented; full specifications in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`)*
+## Roles *(Investigation Planner implemented in Phase 3.2; Data Analyst multi-agent stage, Verification Analyst, and Report Generator remain Proposed Phase 3.3–3.5 — full specifications in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`)*
 
-### 1. Investigation Planner
+### 1. Investigation Planner *(Implemented — Phase 3.2, Verified Offline)*
 Goal: translate a user question and bounded dataset metadata (`BoundedDatasetContext`) into a small, executable `CandidateInvestigationPlan` (or explicitly flag `needs_clarification` / `unsupported`).
-Inputs: `InvestigationQuestionInput`, `BoundedDatasetContext` (schema, column types, null/distinct counts, precision notes, quality warnings; no raw dataset rows).
-Output: Pydantic-validated `CandidateInvestigationPlan` containing objective, bounded steps (`1..8`), unique `step_id`s, approved `PlannedOperationCategory` values, required columns, dependencies, expected output types, and limitations — deterministically validated into `ValidatedInvestigationPlan` before execution.
-Restrictions: **zero tools (`tools=[]`)**; cannot execute SQL or analytical tools; does not generate raw executable SQL; cannot invent columns or delegate.
+Inputs: `InvestigationQuestionInput`, `BoundedDatasetContext` (built deterministically via `build_bounded_dataset_context(profile, schema)` with verbatim registered column names, inferred/DuckDB types, missingness, semantic distinct counts, canonical precision notes, and canonical application-owned quality warning summaries; zero raw rows, zero category-value previews [`category_values_omitted=True`], zero paths, zero credentials, and zero `AnalyticalSession` access; trade-off: Planner cannot inspect category membership from metadata alone — downstream Data Analyst investigates membership through permitted tools).
+Output: Pydantic-validated `CandidateInvestigationPlan` (`plan_status`, `objective`, `steps` `0..8`, `limitations`, mutually exclusive `clarification_request` / `unsupported_reason`) — independently revalidated (`OrchestrationOutputError`) and deterministically validated via `validate_investigation_plan()` (`OrchestrationPlanningError`, Kahn topological sort with declaration-index tie-breaking) into deeply immutable `ValidatedInvestigationPlan`, wrapped in `PlannerStageResult` by `run_investigation_planner()`. *(Phase 3.3 Data Analyst MUST independently revalidate `ValidatedInvestigationPlan` against `model_construct`/`model_copy` bypasses before execution.)*
+Restrictions: **zero tools (`tools=[]`)**; cannot execute SQL or analytical tools; does not generate raw executable SQL; cannot invent columns or delegate; fail-fast context-overflow policy locked (`fail_fast_on_context_overflow: Literal[True] = True`, `respect_context_window=False`, `use_better_compaction=False`); uses caller-supplied shared `ProviderRequestBudget` sequentially (`in_flight_requests == 0` required pre- and post-stage) via `build_budgeted_crewai_llm()` with native Gemini identity enforcement and post-kickoff swallowed-budget/overflow gates; never owns or closes `AnalyticalSession` or `AnalyticalToolContext`.
 
 ### 2. Data Analyst
 Goal: execute the `ValidatedInvestigationPlan` (and optional bounded `ReAnalysisRequest` on Round 2) using the six approved analytical tools and return structured `CandidateAnalysisOutput` with exact evidence claims.
