@@ -557,7 +557,7 @@ def run_investigation_planner(
         raise OrchestrationBudgetExceededError(
             "Provider request budget exhausted before investigation planning.",
             details={
-                "reason": "provider_request_budget_exceeded",
+                "reason": provider_budget.denial_reason_if_exhausted(),
                 "max_provider_requests": provider_budget.max_provider_requests,
             },
         )
@@ -643,7 +643,9 @@ def run_investigation_planner(
             kickoff_err = OrchestrationBudgetExceededError(
                 "Provider request budget exhausted during investigation planning.",
                 details={
-                    "reason": "provider_request_budget_exceeded",
+                    "reason": (
+                        provider_budget.last_block_reason or "provider_request_budget_exceeded"
+                    ),
                     "max_provider_requests": post_err_counters.max_provider_requests,
                 },
             )
@@ -674,7 +676,7 @@ def run_investigation_planner(
         raise OrchestrationBudgetExceededError(
             "Provider request budget exhausted during investigation planning.",
             details={
-                "reason": "provider_request_budget_exceeded",
+                "reason": provider_budget.last_block_reason or "provider_request_budget_exceeded",
                 "max_provider_requests": post_counters.max_provider_requests,
             },
         )

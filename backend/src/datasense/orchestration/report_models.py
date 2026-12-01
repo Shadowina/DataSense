@@ -974,7 +974,21 @@ class UnverifiedReportCommentary(BaseModel):
     suggested_follow_ups: tuple[str, ...] = ()
     verification_gaps_unverified: tuple[str, ...] = ()
     causal_overclaim_flagged_by_verifier: bool = False
+    planner_clarification_request: str | None = None
+    planner_unsupported_reason: str | None = None
     unverified_content_notice: str = UNVERIFIED_COMMENTARY_NOTICE
+
+    @field_validator("planner_clarification_request", "planner_unsupported_reason", mode="before")
+    @classmethod
+    def _check_planner_reason(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return _validate_bounded_text(
+            value,
+            field_name="planner non-answer assessment",
+            max_length=400,
+            allow_newlines=True,
+        )
 
     @field_validator("suggested_title", mode="before")
     @classmethod
@@ -1078,7 +1092,7 @@ class FinalAnalyticalReport(BaseModel):
     dataset_fingerprint: str
     dataset_profile_id: str
     rounds_analyzed: int
-    effective_verification_decision: VerificationDecision
+    effective_verification_decision: VerificationDecision | None = None
     answer_status: ReportAnswerStatus
     answer_completeness: ReportAnswerCompleteness
     report_generation_mode: Literal["model_assisted", "deterministic_non_answer"]
@@ -1116,7 +1130,7 @@ class FinalAnalyticalReport(BaseModel):
         return _validate_strict_int_bounds(
             value,
             field_name="rounds_analyzed",
-            min_value=MIN_ANALYSIS_ROUND,
+            min_value=0,
             max_value=MAX_ANALYSIS_ROUND,
         )
 
@@ -1144,25 +1158,86 @@ class FinalAnalyticalReport(BaseModel):
             raise ValueError(
                 "FinalAnalyticalReport cannot represent an unresolved REQUEST_REANALYSIS."
             )
-        if self.answer_status is ReportAnswerStatus.ANSWERED:
-            if self.effective_verification_decision is not VerificationDecision.ACCEPT:
-                raise ValueError("answer_status='answered' requires effective ACCEPT decision.")
-            if len(self.verified_findings) == 0:
-                raise ValueError("answer_status='answered' requires at least one verified finding.")
-            if self.answer_completeness is ReportAnswerCompleteness.INSUFFICIENT:
-                raise ValueError("answer_status='answered' cannot have insufficient completeness.")
-        elif self.answer_status is ReportAnswerStatus.INSUFFICIENT_EVIDENCE:
-            if (
-                self.effective_verification_decision
-                is not VerificationDecision.INSUFFICIENT_EVIDENCE
-            ):
+        if self.answer_status in (
+            ReportAnswerStatus.NEEDS_CLARIFICATION,
+            ReportAnswerStatus.UNSUPPORTED,
+        ):
+            if self.rounds_analyzed != 0:
                 raise ValueError(
-                    "answer_status='insufficient_evidence' requires INSUFFICIENT_EVIDENCE decision."
+                    "Planner short-circuit non-answer reports must have rounds_analyzed == 0."
+                )
+            if self.effective_verification_decision is not None:
+                raise ValueError(
+                    "Planner short-circuit non-answer reports must not fabricate a "
+                    "VerificationDecision."
                 )
             if self.answer_completeness is not ReportAnswerCompleteness.INSUFFICIENT:
                 raise ValueError(
-                    "answer_status='insufficient_evidence' requires insufficient completeness."
+                    "Planner short-circuit non-answer reports require insufficient completeness."
                 )
+            if self.report_generation_mode != "deterministic_non_answer":
+                raise ValueError(
+                    "Planner short-circuit non-answer reports must use deterministic_non_answer."
+                )
+            if len(self.verified_findings) != 0:
+                raise ValueError(
+                    "Planner short-circuit non-answer reports cannot contain verified findings."
+                )
+            if self.answer_status is ReportAnswerStatus.NEEDS_CLARIFICATION:
+                if self.unverified_commentary.planner_clarification_request is None:
+                    raise ValueError(
+                        "answer_status='needs_clarification' requires "
+                        "unverified_commentary.planner_clarification_request."
+                    )
+                if self.unverified_commentary.planner_unsupported_reason is not None:
+                    raise ValueError(
+                        "answer_status='needs_clarification' must not set "
+                        "planner_unsupported_reason."
+                    )
+            else:
+                if self.unverified_commentary.planner_unsupported_reason is None:
+                    raise ValueError(
+                        "answer_status='unsupported' requires "
+                        "unverified_commentary.planner_unsupported_reason."
+                    )
+                if self.unverified_commentary.planner_clarification_request is not None:
+                    raise ValueError(
+                        "answer_status='unsupported' must not set planner_clarification_request."
+                    )
+        else:
+            if not (MIN_ANALYSIS_ROUND <= self.rounds_analyzed <= MAX_ANALYSIS_ROUND):
+                raise ValueError("Post-analysis reports require rounds_analyzed between 1 and 2.")
+            if (
+                self.unverified_commentary.planner_clarification_request is not None
+                or self.unverified_commentary.planner_unsupported_reason is not None
+            ):
+                raise ValueError(
+                    "Post-analysis reports must not populate planner short-circuit reason fields."
+                )
+            if self.answer_status is ReportAnswerStatus.ANSWERED:
+                if self.effective_verification_decision is not VerificationDecision.ACCEPT:
+                    raise ValueError("answer_status='answered' requires effective ACCEPT decision.")
+                if len(self.verified_findings) == 0:
+                    raise ValueError(
+                        "answer_status='answered' requires at least one verified finding."
+                    )
+                if self.answer_completeness is ReportAnswerCompleteness.INSUFFICIENT:
+                    raise ValueError(
+                        "answer_status='answered' cannot have insufficient completeness."
+                    )
+            elif self.answer_status is ReportAnswerStatus.INSUFFICIENT_EVIDENCE:
+                if (
+                    self.effective_verification_decision
+                    is not VerificationDecision.INSUFFICIENT_EVIDENCE
+                ):
+                    raise ValueError(
+                        "answer_status='insufficient_evidence' requires "
+                        "INSUFFICIENT_EVIDENCE decision."
+                    )
+                if self.answer_completeness is not ReportAnswerCompleteness.INSUFFICIENT:
+                    raise ValueError(
+                        "answer_status='insufficient_evidence' requires insufficient completeness."
+                    )
 
         seen_refs: set[tuple[int, str]] = set()
         cited_evidence_ids: set[str] = set()

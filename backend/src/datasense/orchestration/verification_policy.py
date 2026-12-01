@@ -1177,7 +1177,7 @@ def evaluate_reanalysis_admission(
 
     tool_cfg = active_context.config
     tool_counters = active_context.get_counters()
-    remaining_provider = settled_budget.remaining_requests
+    remaining_provider = settled_budget.global_remaining_requests
     remaining_total_tools = max(0, tool_cfg.max_total_tool_calls - tool_counters.admitted_attempts)
     remaining_wall_clock = max(
         0.0, tool_cfg.max_tool_wall_clock_seconds - tool_counters.elapsed_seconds

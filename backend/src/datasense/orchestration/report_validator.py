@@ -2179,12 +2179,192 @@ def build_deterministic_non_answer_report(
     )
 
 
+def build_deterministic_planner_non_answer_report(
+    question: str | InvestigationQuestionInput,
+    validated_plan: ValidatedInvestigationPlan,
+    dataset_context: BoundedDatasetContext,
+) -> FinalAnalyticalReport:
+    """Deterministically assemble a non-answer report for Planner short-circuit decisions.
+
+    Supports ONLY validated `PlanDecision.NEEDS_CLARIFICATION` and `PlanDecision.UNSUPPORTED`
+    plans (Phase 3.6):
+    - Executes ZERO LLM SDK calls and ZERO analytical tools.
+    - Independently revalidates `question`, `dataset_context`, and `validated_plan` against
+      bypass construction and dataset identity mismatch.
+    - Never fabricates accepted findings, `EvidenceRecord`s, charts, or a
+      `VerificationDecision` (`rounds_analyzed=0`, `effective_verification_decision=None`).
+    - Places model-generated planner reasons (`clarification_request` / `unsupported_reason`)
+      and planner limitations strictly inside `UnverifiedReportCommentary` so they remain
+      explicitly labeled as unverified model-assisted assessments.
+    """
+    from datasense.orchestration.investigation_models import revalidate_investigation_input
+    from datasense.orchestration.planning_models import (
+        PlanDecision,
+        revalidate_bounded_dataset_context,
+    )
+
+    question_input = revalidate_investigation_input(question)
+    clean_context = revalidate_bounded_dataset_context(dataset_context)
+
+    if type(validated_plan) is not ValidatedInvestigationPlan:
+        raise _fail_input(
+            "invalid_validated_plan",
+            "validated_plan must be a ValidatedInvestigationPlan instance.",
+        )
+    plan_payload, plan_err = _extract_strict_model_payload(
+        validated_plan, ValidatedInvestigationPlan
+    )
+    if plan_err is not None or plan_payload is None:
+        raise _fail_integrity(
+            "corrupt_validated_plan",
+            "ValidatedInvestigationPlan failed strict structural integrity validation.",
+        )
+    for tuple_field in (
+        "steps",
+        "execution_order",
+        "limitations",
+        "enabled_tools",
+        "validation_notes",
+    ):
+        if not isinstance(plan_payload.get(tuple_field), tuple):
+            raise _fail_integrity(
+                "corrupt_validated_plan",
+                "ValidatedInvestigationPlan collection fields must be immutable tuples.",
+            )
+    try:
+        clean_plan = ValidatedInvestigationPlan.model_validate(plan_payload)
+    except ValidationError:
+        raise _fail_integrity(
+            "corrupt_validated_plan",
+            "ValidatedInvestigationPlan failed independent schema revalidation.",
+        ) from None
+
+    if (
+        clean_plan.dataset_fingerprint != clean_context.dataset_fingerprint
+        or clean_plan.dataset_profile_id != clean_context.dataset_profile_id
+    ):
+        raise _fail_integrity(
+            "plan_dataset_mismatch",
+            "ValidatedInvestigationPlan dataset identity does not match active dataset context.",
+        )
+
+    if clean_plan.plan_status not in (PlanDecision.NEEDS_CLARIFICATION, PlanDecision.UNSUPPORTED):
+        raise _fail_state(
+            "invalid_planner_non_answer_status",
+            "Planner non-answer assembly requires NEEDS_CLARIFICATION or UNSUPPORTED.",
+        )
+
+    is_clarification = clean_plan.plan_status is PlanDecision.NEEDS_CLARIFICATION
+    answer_status = (
+        ReportAnswerStatus.NEEDS_CLARIFICATION
+        if is_clarification
+        else ReportAnswerStatus.UNSUPPORTED
+    )
+    report_title = (
+        "Analytical Report — Clarification Needed"
+        if is_clarification
+        else "Analytical Report — Unsupported Question"
+    )
+
+    det_limitations: list[str] = []
+    seen_lim: set[str] = set()
+    primary_caveat = (
+        "Investigation stopped after planning because the Investigation Planner requested "
+        "clarification; zero analytical queries, tools, or verification rounds were executed."
+        if is_clarification
+        else "Investigation stopped after planning because the Investigation Planner marked "
+        "the question unsupported for the available dataset metadata; zero analytical queries, "
+        "tools, or verification rounds were executed."
+    )
+    _append_unique_bounded(
+        det_limitations,
+        seen_lim,
+        primary_caveat,
+        max_items=MAX_REPORT_DETERMINISTIC_LIMITATIONS,
+        fail_on_overflow=True,
+    )
+    for note in clean_plan.validation_notes:
+        _append_unique_bounded(
+            det_limitations,
+            seen_lim,
+            note,
+            max_items=MAX_REPORT_DETERMINISTIC_LIMITATIONS,
+            fail_on_overflow=True,
+        )
+
+    if is_clarification:
+        exec_summary = (
+            "The Investigation Planner determined that additional clarification is required "
+            "before executing analytical tools. See the unverified model-assisted clarification "
+            "request below."
+        )
+        method_summary = (
+            "Deterministic short-circuit after Investigation Planning (0 analytical rounds, "
+            "0 analytical tools executed, 0 verification rounds, 0 Report Generator LLM calls). "
+            "The clarification request below is an unverified model-assisted planning assessment."
+        )
+        follow_ups = (
+            (clean_plan.clarification_request,)
+            if clean_plan.clarification_request is not None
+            else ()
+        )
+    else:
+        exec_summary = (
+            "The Investigation Planner determined that the question cannot be answered from the "
+            "registered dataset metadata. See the unverified model-assisted unsupported reason "
+            "below."
+        )
+        method_summary = (
+            "Deterministic short-circuit after Investigation Planning (0 analytical rounds, "
+            "0 analytical tools executed, 0 verification rounds, 0 Report Generator LLM calls). "
+            "The unsupported reason below is an unverified model-assisted planning assessment."
+        )
+        follow_ups = ()
+
+    commentary = UnverifiedReportCommentary(
+        suggested_title=None,
+        executive_summary=exec_summary,
+        methodology_summary=method_summary,
+        interpretations=(),
+        suggested_limitations=clean_plan.limitations,
+        suggested_follow_ups=follow_ups,
+        verification_gaps_unverified=(),
+        causal_overclaim_flagged_by_verifier=False,
+        planner_clarification_request=clean_plan.clarification_request
+        if is_clarification
+        else None,
+        planner_unsupported_reason=None if is_clarification else clean_plan.unsupported_reason,
+        unverified_content_notice=UNVERIFIED_COMMENTARY_NOTICE,
+    )
+
+    return FinalAnalyticalReport(
+        report_title=report_title,
+        question=question_input.question,
+        dataset_fingerprint=clean_context.dataset_fingerprint,
+        dataset_profile_id=clean_context.dataset_profile_id,
+        rounds_analyzed=0,
+        effective_verification_decision=None,
+        answer_status=answer_status,
+        answer_completeness=ReportAnswerCompleteness.INSUFFICIENT,
+        report_generation_mode="deterministic_non_answer",
+        verified_findings=(),
+        evidence_references=(),
+        evidence_records=(),
+        validated_chart_specs=(),
+        data_quality_observations=clean_context.quality_warnings,
+        deterministic_limitations=tuple(det_limitations),
+        unverified_commentary=commentary,
+        report_verification_notice=REPORT_VERIFICATION_NOTICE,
+    )
+
+
 __all__ = [
     "OrchestrationError",
     "OrchestrationOutputError",
     "RevalidatedReportingHandoff",
     "build_bounded_report_input",
     "build_deterministic_non_answer_report",
+    "build_deterministic_planner_non_answer_report",
     "extract_chart_data",
     "revalidate_reporting_handoff",
     "validate_and_assemble_report",

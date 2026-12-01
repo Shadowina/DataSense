@@ -683,7 +683,7 @@ def run_data_analyst_stage(
         raise OrchestrationBudgetExceededError(
             "Provider request budget exhausted before Data Analyst execution.",
             details={
-                "reason": "provider_request_budget_exceeded",
+                "reason": provider_budget.denial_reason_if_exhausted(),
                 "max_provider_requests": provider_budget.max_provider_requests,
             },
         )
@@ -790,7 +790,9 @@ def run_data_analyst_stage(
             kickoff_err = OrchestrationBudgetExceededError(
                 "Provider request budget exhausted during Data Analyst execution.",
                 details={
-                    "reason": "provider_request_budget_exceeded",
+                    "reason": (
+                        provider_budget.last_block_reason or "provider_request_budget_exceeded"
+                    ),
                     "max_provider_requests": post_err_provider.max_provider_requests,
                 },
             )
@@ -820,7 +822,7 @@ def run_data_analyst_stage(
         raise OrchestrationBudgetExceededError(
             "Provider request budget exhausted during Data Analyst execution.",
             details={
-                "reason": "provider_request_budget_exceeded",
+                "reason": provider_budget.last_block_reason or "provider_request_budget_exceeded",
                 "max_provider_requests": post_provider.max_provider_requests,
             },
         )

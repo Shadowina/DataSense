@@ -20,12 +20,12 @@ Conceptual full-application lifecycle (including Phase 4 upload/API ingestion):
 `RECEIVED -> VALIDATED -> PROFILED -> PLANNED -> PLAN_VALIDATED -> ANALYSING -> VERIFYING -> (REANALYSING | REPORTING) -> COMPLETED`
 Terminal failure states: `REJECTED`, `FAILED`, `CANCELLED`, `NEEDS_USER_INPUT`.
 
-For the **Phase 3 multi-agent analytical workflow** (operating over an already-open, caller-owned `AnalyticalSession`), see the proposed application-owned `MultiAgentWorkflowStatus` state machine (`PENDING -> PLANNING -> ANALYZING -> VERIFYING -> (REANALYZING -> VERIFYING) -> REPORTING -> COMPLETED` / `* -> FAILED`, with provisional maximum `1` re-analysis round) in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`.
+For the **Phase 3 multi-agent analytical workflow** (operating over an already-open, caller-owned `AnalyticalSession`), the implemented Phase 3.6 `MultiAgentWorkflowStatus` state machine (`PENDING -> PLANNING -> ANALYZING -> VERIFYING -> (REANALYZING -> VERIFYING) -> REPORTING -> COMPLETED`, plus `PLANNING -> COMPLETED` for deterministic Planner clarification/unsupported short-circuits and `* -> FAILED`, with hard maximum `1` re-analysis round, atomic `StageScopedProviderBudget` reservations delegating to one global `ProviderRequestBudget` [`1..30`, default `16`], and cooperative stage-boundary deadlines preserving `TD-008`) is specified in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md`.
 
 Retry / re-analysis policy:
 - Provisional Phase 3 maximum: `1` bounded re-analysis round per investigation (adjustable up to `2` in Phase 5 evaluation only if justified).
-- Maximum provider SDK requests (provisional multi-agent default: `16` shared across all stages), tool calls (`12`), and cooperative wall-clock duration (`60.0s`) are configurable and strictly enforced across the entire investigation.
-- Re-analyze only for recoverable insufficiency when remaining provider and tool budgets suffice.
+- Maximum provider SDK requests (configurable `1..30`; provisional multi-agent default `16` shared across all stages with atomic stage ceilings and mandatory downstream reservations), tool calls (`12`), and cooperative wall-clock duration (`60.0s` tool context / `180.0s` cooperative workflow deadline) are configurable and strictly enforced across the entire investigation.
+- Conservative Round 2 admission requires `>= 8` remaining global requests by default (`4` Round 2 Analyst + `2` Round 2 Verifier + `2` Reporter); reduced Round 2 allocations are not admitted by default.
 - Never retry validation/security failures or allow agents to override deterministic verification rejections.
 
 ## 4. Trust boundaries
