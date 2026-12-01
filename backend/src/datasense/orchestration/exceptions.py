@@ -61,6 +61,17 @@ class OrchestrationVerificationError(OrchestrationOutputError):
         )
 
 
+class OrchestrationPlanningError(OrchestrationOutputError):
+    """Raised when a candidate investigation plan fails deterministic plan validation."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message,
+            code="ORCHESTRATION_PLANNING_ERROR",
+            details=details,
+        )
+
+
 class OrchestrationExecutionError(OrchestrationError):
     """Raised when crew or provider execution fails with a generic/obscured error."""
 
