@@ -1325,28 +1325,70 @@ try:
     assert st_15.failure.reason == "stage_provider_budget_exceeded"
     assert st_15.metrics is not None
     assert st_15.metrics.provider_counters.attempted_requests == 3
-    assert st_15.metrics.provider_counters.blocked_requests >= 1
+    assert st_15.metrics.provider_counters.blocked_requests == 1
     assert st_15.metrics.provider_counters.in_flight_requests == 0
 
-    # --- Scenario 16: Framework-swallowed provider budget failure caught by post-kickoff gate ---
-    # Planner cap = 1: Planner returns unstructured text on call 1 so CrewAI invokes
-    # _structured_final_answer / Converter on call 2, which gets blocked by budget and swallowed
-    # inside CrewAI's AgentExecutor; post-kickoff blocked_requests gate MUST fail closed!
-    fake_16 = _ScriptedGenAIClient(lambda n, a, kw: _text_resp("not valid json plan at all"))
-    cfg_16 = MultiAgentWorkflowConfig(planner_max_provider_requests=1)
-    with patch("google.genai.Client", side_effect=lambda *a, **kw: fake_16):
-        st_16 = run_multi_agent_investigation(
-            session, "Count orders.", config=cfg_16, llm_config=_llm_cfg(), storage_dir=storage_dir
-        )
-    assert fake_16.calls == 1
-    assert st_16.status is MultiAgentWorkflowStatus.FAILED
-    assert st_16.failure is not None
-    assert st_16.failure.error_type in (
-        "OrchestrationBudgetExceededError",
-        "OrchestrationOutputError",
+    # --- Scenario 16a: Genuinely framework-swallowed provider budget failure ---
+    # Analyst Round 1 cap = 2: call 1 Planner returns valid plan, call 2 Analyst calls count_rows
+    # (1/2), call 3 Analyst returns plain prose (2/2). CrewAI's _structured_final_answer and
+    # Converter.to_pydantic then attempt 4 further SDK calls (1 + 3) that are blocked by
+    # StageScopedProviderBudget and swallowed inside CrewAI so crew.kickoff() returns normally;
+    # run_data_analyst_stage()'s post-kickoff blocked_requests gate MUST fail closed with
+    # OrchestrationBudgetExceededError (NOT misclassify as OrchestrationOutputError)!
+    def h_swallowed_budget(call_no, args, kwargs):
+        if call_no == 1:
+            return _text_resp(_plan_exec_two_steps())
+        if call_no == 2:
+            return _fc_resp("count_rows", {})
+        if call_no == 3:
+            return _text_resp("There are 4 orders in total across all regions.")
+        raise AssertionError(f"Budget must block swallowed conversion call #{call_no} before SDK!")
+
+    fake_16a = _ScriptedGenAIClient(h_swallowed_budget)
+    cfg_16a = MultiAgentWorkflowConfig(
+        provider_budget=ProviderRequestBudgetConfig(max_provider_requests=16),
+        analyst_round1_max_provider_requests=2,
+        min_analyst_round1_requests=2,
     )
-    if st_16.metrics and st_16.metrics.provider_counters.blocked_requests > 0:
-        assert st_16.failure.error_type == "OrchestrationBudgetExceededError"
+    with patch("google.genai.Client", side_effect=lambda *a, **kw: fake_16a):
+        st_16a = run_multi_agent_investigation(
+            session,
+            "Count orders.",
+            config=cfg_16a,
+            llm_config=_llm_cfg(),
+            storage_dir=storage_dir,
+        )
+    assert fake_16a.calls == 3
+    assert st_16a.status is MultiAgentWorkflowStatus.FAILED
+    assert st_16a.report is None
+    assert st_16a.failure is not None
+    assert st_16a.failure.error_type == "OrchestrationBudgetExceededError"
+    assert st_16a.failure.reason == "stage_provider_budget_exceeded"
+    assert st_16a.metrics is not None
+    assert st_16a.metrics.provider_counters.attempted_requests == 3
+    assert st_16a.metrics.provider_counters.succeeded_requests == 3
+    assert st_16a.metrics.provider_counters.blocked_requests == 4
+    assert st_16a.metrics.provider_counters.in_flight_requests == 0
+
+    # --- Scenario 16b: Ordinary invalid structured-output failure on native Planner call 1 ---
+    # Zero-tool native GeminiCompletion fails JSON/Pydantic validation on call 1 with 0 blocked
+    # budget requests, distinguishing invalid structured output from swallowed budget exhaustion.
+    fake_16b = _ScriptedGenAIClient(lambda n, a, kw: _text_resp("not valid json plan at all"))
+    cfg_16b = MultiAgentWorkflowConfig(planner_max_provider_requests=1)
+    with patch("google.genai.Client", side_effect=lambda *a, **kw: fake_16b):
+        st_16b = run_multi_agent_investigation(
+            session, "Count orders.", config=cfg_16b, llm_config=_llm_cfg(), storage_dir=storage_dir
+        )
+    assert fake_16b.calls == 1
+    assert st_16b.status is MultiAgentWorkflowStatus.FAILED
+    assert st_16b.report is None
+    assert st_16b.failure is not None
+    assert st_16b.failure.error_type == "OrchestrationOutputError"
+    assert st_16b.failure.reason == "invalid_structured_output"
+    assert st_16b.metrics is not None
+    assert st_16b.metrics.provider_counters.attempted_requests == 1
+    assert st_16b.metrics.provider_counters.blocked_requests == 0
+    assert st_16b.metrics.provider_counters.in_flight_requests == 0
 
     # --- Scenario 17: Fail-fast context overflow without summarization retry ---
     def h_overflow(call_no, args, kwargs):
@@ -1920,6 +1962,69 @@ try:
             assert ev_copy2 is not None and ev_copy2.result.rows[0]["row_count"] == 4
     finally:
         ctx_d.release()
+
+    # 3c: Public run_multi_agent_investigation() post-COMPLETED duplicate exception propagation
+    # Even when raise_on_failure=False, a duplicate delivery after COMPLETED must raise
+    # OrchestrationStateError rather than returning the stale COMPLETED state, while releasing
+    # AnalyticalToolContext once and leaving the caller session open.
+    post_done_release_calls = [0]
+    _orig_ctx_release_3c = AnalyticalToolContext.release
+    def _counting_release_3c(self):
+        post_done_release_calls[0] += 1
+        return _orig_ctx_release_3c(self)
+
+    orig_kickoff = flow_cls.kickoff
+    def _kickoff_then_duplicate_post_completed(self, *args, **kwargs):
+        res = orig_kickoff(self, *args, **kwargs)
+        assert self.state.status is MultiAgentWorkflowStatus.COMPLETED
+        # Simulate an unexpected late framework redelivery after terminal COMPLETED state:
+        self.run_reporting_round1()
+        return res
+
+    ev_3c = []
+    def h_3c(call_no, args, kwargs):
+        for e in _extract_evidence_ids(kwargs.get("contents", args)):
+            if e not in ev_3c:
+                ev_3c.append(e)
+        if call_no == 3:
+            return _text_resp({
+                "answer_status": "answered",
+                "candidate_claims": [{
+                    "claim_type": "scalar_value",
+                    "label": "Order count",
+                    "evidence_id": ev_3c[0],
+                    "column": "row_count",
+                    "value_type": "int",
+                    "claimed_value": 4,
+                }],
+                "executed_step_ids": ["step_count"],
+                "skipped_step_ids": [],
+                "unanswered_aspects": [],
+                "unverified_narrative": "4 orders.",
+                "limitations": [],
+            })
+        return h_dup_test(call_no, args, kwargs)
+
+    fake_3c = _ScriptedGenAIClient(h_3c)
+    post_done_exc = None
+    with patch("google.genai.Client", side_effect=lambda *a, **kw: fake_3c), patch.object(
+        flow_cls, "kickoff", _kickoff_then_duplicate_post_completed
+    ), patch.object(AnalyticalToolContext, "release", _counting_release_3c):
+        try:
+            run_multi_agent_investigation(
+                session,
+                "Count orders.",
+                llm_config=_llm_cfg(),
+                storage_dir=storage_dir,
+                raise_on_failure=False,
+            )
+        except OrchestrationStateError as exc:
+            post_done_exc = exc
+    assert post_done_exc is not None
+    assert post_done_exc.details.get("reason") == "duplicate_reporting_execution"
+    assert fake_3c.calls == 5
+    assert post_done_release_calls[0] == 1
+    assert not session.is_closed
 
     # --- Item 4 & Item 5: Deterministic clock-based deadline expiry + exact-once release() ---
     release_calls = [0]

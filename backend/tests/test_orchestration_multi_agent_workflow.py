@@ -10,6 +10,7 @@ Zero CrewAI or google-genai imports:
 from __future__ import annotations
 
 import io
+import json
 import sys
 import threading
 
@@ -1197,3 +1198,751 @@ def test_acceptance_item5_stage_history_order_round_tool_reconciliation_and_snap
         (s_init, s_plan, s_a1), t_adm=1, t_suc=1, by_tool=(("count_rows", 1),), ev=1
     )
     assert valid_m.tool_calls_admitted == 1
+
+
+# ---------------------------------------------------------------------------
+# G. Phase 3.7 Application-Facing JSON Serialization & Precision Verification
+# ---------------------------------------------------------------------------
+
+
+def test_application_facing_json_serialization_all_outcomes_and_precision() -> None:
+    """Verify safe, lossless JSON serialization (`model_dump(mode='json')` + `json.dumps`)
+    across all application-facing terminal workflow states (complete answered + chart + rich
+    types, partial answer, Planner clarification, Planner unsupported, insufficient evidence,
+    and controlled failure) with zero runtime/secret leakage and authoritative vs. unverified
+    separation."""
+    from datasense.orchestration import (
+        AnalystStageMetrics,
+        CandidateAnalysisOutput,
+        CandidateAnalyticalReport,
+        CandidateChartSpec,
+        CandidateEvidenceClaim,
+        CandidateVerificationAssessment,
+        ChartType,
+        ClaimType,
+        ClaimValueType,
+        DataAnalystStageResult,
+        SanitizedToolFailureSummary,
+        VerificationAnalystStageResult,
+        VerifierStageMetrics,
+        build_deterministic_non_answer_report,
+        revalidate_analyst_handoff,
+        revalidate_reporting_handoff,
+        validate_and_assemble_report,
+        validate_verification_assessment,
+        verify_candidate_analysis_claims,
+    )
+
+    rich_csv = (
+        "order_date,recorded_at,region,exact_units,revenue\n"
+        "2025-01-10,2025-01-10T10:00:00+02:00,North,9007199254740993,100.5\n"
+        "2025-01-11,2025-01-11T12:30:00+00:00,South,9007199254740995,250.25\n"
+        "2025-01-12,2025-01-12T15:45:00-05:00,East,9007199254740997,\n"
+    )
+    session, tool_ctx = _open_ctx(rich_csv)
+    try:
+        bounded = build_bounded_dataset_context(
+            tool_ctx.get_dataset_profile(),
+            tool_ctx.get_dataset_schema(),
+        )
+        exec_plan = validate_investigation_plan(
+            CandidateInvestigationPlan(
+                plan_status=PlanDecision.EXECUTABLE,
+                objective="Aggregate revenue by region and inspect exact integer/temporal records.",
+                steps=[
+                    PlanStep(
+                        step_id="step_agg",
+                        purpose="Sum revenue by region.",
+                        operation=PlannedOperationCategory.GROUPED_AGGREGATION,
+                        required_columns=["region", "revenue"],
+                        expected_output_type=ExpectedStepOutputType.TABULAR_CELL,
+                    ),
+                    PlanStep(
+                        step_id="step_sql",
+                        purpose=(
+                            "Inspect temporal, exact_int_string, decimal_string, and null cells."
+                        ),
+                        operation=PlannedOperationCategory.VALIDATED_SQL_QUERY,
+                        required_columns=["order_date", "recorded_at", "exact_units", "revenue"],
+                        expected_output_type=ExpectedStepOutputType.TABULAR_CELL,
+                        depends_on=["step_agg"],
+                    ),
+                ],
+            ),
+            context=bounded,
+        )
+
+        # Execute real deterministic tools to obtain genuine DuckDB EvidenceRecords.
+        agg_res = execute_analytical_tool(
+            tool_ctx,
+            AnalyticalToolName.GROUPED_AGGREGATION,
+            {
+                "group_by": ["region"],
+                "aggregations": [{"op": "sum", "column": "revenue", "alias": "total_revenue"}],
+                "order_by": [{"column": "total_revenue", "direction": "desc"}],
+            },
+        )
+        assert agg_res.status == "ok" and agg_res.evidence_id is not None
+
+        sql_res = execute_analytical_tool(
+            tool_ctx,
+            AnalyticalToolName.EXECUTE_VALIDATED_SQL,
+            {
+                "sql": (
+                    "SELECT order_date, recorded_at, exact_units, revenue, "
+                    "12345678901234567890.12345 AS exact_dec "
+                    "FROM dataset ORDER BY order_date ASC"
+                )
+            },
+        )
+        assert sql_res.status == "ok" and sql_res.evidence_id is not None
+
+        cand_analysis = CandidateAnalysisOutput(
+            answer_status="answered",
+            candidate_claims=[
+                CandidateEvidenceClaim(
+                    claim_type=ClaimType.TABULAR_CELL,
+                    label="South total revenue",
+                    evidence_id=agg_res.evidence_id,
+                    column="total_revenue",
+                    row_key_column="region",
+                    row_key_value="South",
+                    value_type=ClaimValueType.FLOAT,
+                    claimed_value=250.25,
+                ),
+                CandidateEvidenceClaim(
+                    claim_type=ClaimType.TABULAR_CELL,
+                    label="First exact large integer unit count",
+                    evidence_id=sql_res.evidence_id,
+                    column="exact_units",
+                    row_index=0,
+                    value_type=ClaimValueType.EXACT_INT_STRING,
+                    claimed_value="9007199254740993",
+                ),
+                CandidateEvidenceClaim(
+                    claim_type=ClaimType.TABULAR_CELL,
+                    label="Exact decimal value for first row",
+                    evidence_id=sql_res.evidence_id,
+                    column="exact_dec",
+                    row_index=0,
+                    value_type=ClaimValueType.DECIMAL_STRING,
+                    claimed_value="12345678901234567890.12345",
+                ),
+                CandidateEvidenceClaim(
+                    claim_type=ClaimType.TABULAR_CELL,
+                    label="Missing East revenue cell",
+                    evidence_id=sql_res.evidence_id,
+                    column="revenue",
+                    row_index=2,
+                    value_type=ClaimValueType.NULL,
+                    claimed_value=None,
+                ),
+            ],
+            executed_step_ids=["step_agg", "step_sql"],
+            skipped_step_ids=[],
+            unanswered_aspects=[],
+            unverified_narrative="Unverified analyst commentary.",
+            limitations=[],
+        )
+        ver_det = verify_candidate_analysis_claims(
+            cand_analysis,
+            context=tool_ctx,
+            round_number=1,
+            valid_plan_step_ids=frozenset({"step_agg", "step_sql"}),
+        )
+        assert ver_det.accepted_claim_count == 4
+
+        pc_1 = _zero_provider_counters().model_copy(
+            update={
+                "attempted_requests": 1,
+                "succeeded_requests": 1,
+                "sync_generate_content_attempts": 1,
+            }
+        )
+        analyst_stage_res = DataAnalystStageResult(
+            round_number=1,
+            question="Revenue by region and exact order records?",
+            dataset_fingerprint=bounded.dataset_fingerprint,
+            dataset_profile_id=bounded.dataset_profile_id,
+            permitted_stage_tools=(
+                AnalyticalToolName.INSPECT_SCHEMA,
+                AnalyticalToolName.GROUPED_AGGREGATION,
+                AnalyticalToolName.EXECUTE_VALIDATED_SQL,
+            ),
+            verification=ver_det,
+            unverified_narrative="Unverified analyst commentary.",
+            tool_failures=(),
+            metrics=AnalystStageMetrics(
+                provider_requests_used=1,
+                provider_counters=pc_1,
+                tool_calls_admitted_delta=2,
+                tool_calls_succeeded_delta=2,
+                tool_calls_failed_delta=0,
+                tool_calls_interrupted_delta=0,
+                tool_calls_by_tool_delta=(
+                    ("grouped_aggregation", 1),
+                    ("execute_validated_sql", 1),
+                ),
+                cumulative_tool_calls_admitted=2,
+                evidence_created_in_stage=(agg_res.evidence_id, sql_res.evidence_id),
+                evidence_created_count=2,
+                cumulative_evidence_count=2,
+                accepted_claim_count=4,
+                rejected_claim_count=0,
+                recoverable_tool_failures=0,
+                native_tool_calling_verified=True,
+                elapsed_ms=12.0,
+            ),
+        )
+
+        all_refs = [
+            FindingRef(round_number=1, finding_id="F1"),
+            FindingRef(round_number=1, finding_id="F2"),
+            FindingRef(round_number=1, finding_id="F3"),
+            FindingRef(round_number=1, finding_id="F4"),
+        ]
+        cand_ver_complete = CandidateVerificationAssessment(
+            decision=VerificationDecision.ACCEPT,
+            accepted_finding_refs=all_refs,
+            excluded_findings=[],
+            relevance_assessment="All findings are directly relevant.",
+            methodology_assessment="Approved deterministic tools used.",
+            completeness_assessment="Complete.",
+            causal_overclaim_detected=False,
+            identified_gaps=[],
+            identified_limitations=[],
+            reanalysis_request=None,
+        )
+        cand_ver_partial = CandidateVerificationAssessment(
+            decision=VerificationDecision.ACCEPT,
+            accepted_finding_refs=[FindingRef(round_number=1, finding_id="F1")],
+            excluded_findings=[],
+            relevance_assessment="Revenue aggregation is relevant.",
+            methodology_assessment="Approved grouped aggregation used.",
+            completeness_assessment="Partial due to missing margin column.",
+            causal_overclaim_detected=False,
+            identified_gaps=["Profit margin not present in dataset."],
+            identified_limitations=[],
+            reanalysis_request=None,
+        )
+
+        budget_for_ver = ProviderRequestBudget(
+            ProviderRequestBudgetConfig(max_provider_requests=16)
+        )
+        analyst_handoff = revalidate_analyst_handoff(
+            "Revenue by region and exact order records?",
+            exec_plan,
+            (analyst_stage_res,),
+            tool_context=tool_ctx,
+        )
+        val_ver_complete = validate_verification_assessment(
+            cand_ver_complete,
+            handoff=analyst_handoff,
+            tool_context=tool_ctx,
+            provider_budget=budget_for_ver,
+        )
+        val_ver_partial = validate_verification_assessment(
+            cand_ver_partial,
+            handoff=analyst_handoff,
+            tool_context=tool_ctx,
+            provider_budget=budget_for_ver,
+        )
+        ver_metrics = VerifierStageMetrics(
+            provider_counters=pc_1,
+            provider_requests_used=1,
+            tool_calls_admitted_delta=0,
+            evidence_created_count=0,
+            cumulative_tool_calls_admitted=2,
+            cumulative_evidence_count=2,
+            verified_findings_reviewed=4,
+            rejected_claims_reviewed=0,
+            verification_input_bytes=256,
+            elapsed_ms=5.0,
+        )
+        agg_ev = tool_ctx.get_evidence(agg_res.evidence_id)
+        assert agg_ev is not None
+        agg_ref = [
+            ref for ref in ver_det.evidence_references if ref.evidence_id == agg_res.evidence_id
+        ][0]
+        ver_stage_complete = VerificationAnalystStageResult(
+            current_round=1,
+            question="Revenue by region and exact order records?",
+            dataset_fingerprint=bounded.dataset_fingerprint,
+            dataset_profile_id=bounded.dataset_profile_id,
+            assessment=val_ver_complete,
+            accepted_verified_findings=ver_det.verified_findings,
+            evidence_references=ver_det.evidence_references,
+            evidence_records=ver_det.evidence_records,
+            metrics=ver_metrics,
+        )
+        ver_stage_partial = VerificationAnalystStageResult(
+            current_round=1,
+            question="Revenue by region and exact order records?",
+            dataset_fingerprint=bounded.dataset_fingerprint,
+            dataset_profile_id=bounded.dataset_profile_id,
+            assessment=val_ver_partial,
+            accepted_verified_findings=(ver_det.verified_findings[0],),
+            evidence_references=(agg_ref,),
+            evidence_records=(agg_ev,),
+            metrics=ver_metrics,
+        )
+
+        cand_rep_complete = CandidateAnalyticalReport(
+            title="Model-Suggested Regional Revenue Headline",
+            executive_summary="South leads revenue at 250.25; exact IDs and dates preserved.",
+            methodology_summary="Grouped revenue aggregation and validated SQL inspection.",
+            referenced_finding_refs=all_refs,
+            interpretations=["East has a missing revenue value."],
+            suggested_limitations=["Only three synthetic rows."],
+            suggested_follow_ups=["Investigate missing East revenue."],
+            chart_specs=[
+                CandidateChartSpec(
+                    chart_id="rev_by_region",
+                    chart_type=ChartType.BAR,
+                    evidence_id=agg_res.evidence_id,
+                    x_column="region",
+                    y_column="total_revenue",
+                    series_column=None,
+                    title="Suggested Bar Title",
+                    x_label="Region",
+                    y_label="Total Revenue",
+                    description="Bar comparison of regional revenue.",
+                )
+            ],
+        )
+        rep_handoff_complete = revalidate_reporting_handoff(
+            "Revenue by region and exact order records?",
+            exec_plan,
+            (analyst_stage_res,),
+            ver_stage_complete,
+            tool_context=tool_ctx,
+        )
+        report_complete = validate_and_assemble_report(
+            cand_rep_complete,
+            handoff=rep_handoff_complete,
+            tool_context=tool_ctx,
+        )
+
+        cand_rep_partial = CandidateAnalyticalReport(
+            title="Model-Suggested Partial Headline",
+            executive_summary="South revenue is 250.25; margin gap remains.",
+            methodology_summary="Grouped revenue aggregation.",
+            referenced_finding_refs=[FindingRef(round_number=1, finding_id="F1")],
+            interpretations=[],
+            suggested_limitations=[],
+            suggested_follow_ups=[],
+            chart_specs=[],
+        )
+        rep_handoff_partial = revalidate_reporting_handoff(
+            "Revenue by region and exact order records?",
+            exec_plan,
+            (analyst_stage_res,),
+            ver_stage_partial,
+            tool_context=tool_ctx,
+        )
+        report_partial = validate_and_assemble_report(
+            cand_rep_partial,
+            handoff=rep_handoff_partial,
+            tool_context=tool_ctx,
+        )
+
+        # Insufficient evidence (zero-finding deterministic non-answer).
+        cand_ver_insuff = CandidateVerificationAssessment(
+            decision=VerificationDecision.INSUFFICIENT_EVIDENCE,
+            accepted_finding_refs=[],
+            excluded_findings=[],
+            relevance_assessment="No relevant findings.",
+            methodology_assessment="No findings accepted.",
+            completeness_assessment="Insufficient.",
+            causal_overclaim_detected=False,
+            identified_gaps=["Required metrics unavailable."],
+            identified_limitations=["Insufficient verified evidence."],
+            reanalysis_request=None,
+        )
+        val_ver_insuff = validate_verification_assessment(
+            cand_ver_insuff,
+            handoff=analyst_handoff,
+            tool_context=tool_ctx,
+            provider_budget=budget_for_ver,
+        )
+        ver_stage_insuff = VerificationAnalystStageResult(
+            current_round=1,
+            question="Revenue by region and exact order records?",
+            dataset_fingerprint=bounded.dataset_fingerprint,
+            dataset_profile_id=bounded.dataset_profile_id,
+            assessment=val_ver_insuff,
+            metrics=ver_metrics,
+        )
+        rep_handoff_insuff = revalidate_reporting_handoff(
+            "Revenue by region and exact order records?",
+            exec_plan,
+            (analyst_stage_res,),
+            ver_stage_insuff,
+            tool_context=tool_ctx,
+        )
+        report_insuff = build_deterministic_non_answer_report(
+            rep_handoff_insuff,
+            tool_context=tool_ctx,
+        )
+
+        # Planner clarification & unsupported deterministic non-answer reports.
+        clar_plan, _ = _make_non_answer_plan(tool_ctx, decision=PlanDecision.NEEDS_CLARIFICATION)
+        unsup_plan, _ = _make_non_answer_plan(tool_ctx, decision=PlanDecision.UNSUPPORTED)
+        report_clar = build_deterministic_planner_non_answer_report(
+            "Best performance?", clar_plan, bounded
+        )
+        report_unsup = build_deterministic_planner_non_answer_report(
+            "Predict churn?", unsup_plan, bounded
+        )
+
+        # Build valid reconciled metrics for completed & failed MultiAgentWorkflowState snapshots.
+        s_init = StageExecutionSummary(
+            stage=MultiAgentStageName.INITIALIZE, round_number=0, status="completed", elapsed_ms=1.0
+        )
+        s_plan = StageExecutionSummary(
+            stage=MultiAgentStageName.PLANNER,
+            round_number=0,
+            status="completed",
+            elapsed_ms=2.0,
+            provider_allowance=2,
+            provider_requests_attempted=1,
+            provider_requests_succeeded=1,
+        )
+        s_pna = StageExecutionSummary(
+            stage=MultiAgentStageName.PLANNER_NON_ANSWER,
+            round_number=0,
+            status="completed",
+            elapsed_ms=0.5,
+        )
+        s_a1 = StageExecutionSummary(
+            stage=MultiAgentStageName.ANALYST_ROUND_1,
+            round_number=1,
+            status="completed",
+            elapsed_ms=12.0,
+            provider_allowance=6,
+            downstream_reserved_requests=4,
+            provider_requests_attempted=2,
+            provider_requests_succeeded=2,
+            tool_calls_admitted=2,
+            tool_calls_succeeded=2,
+            evidence_created_count=2,
+            accepted_finding_count=4,
+        )
+        s_v1 = StageExecutionSummary(
+            stage=MultiAgentStageName.VERIFIER_ROUND_1,
+            round_number=1,
+            status="completed",
+            elapsed_ms=5.0,
+            provider_allowance=2,
+            downstream_reserved_requests=2,
+            provider_requests_attempted=1,
+            provider_requests_succeeded=1,
+            reanalysis_admission_status=ReAnalysisAdmissionStatus.NOT_REQUESTED,
+        )
+        s_rep = StageExecutionSummary(
+            stage=MultiAgentStageName.REPORTER,
+            round_number=0,
+            status="completed",
+            elapsed_ms=4.0,
+            provider_allowance=2,
+            provider_requests_attempted=1,
+            provider_requests_succeeded=1,
+        )
+        s_rep_det = StageExecutionSummary(
+            stage=MultiAgentStageName.REPORTER,
+            round_number=0,
+            status="completed",
+            elapsed_ms=0.5,
+            provider_allowance=0,
+        )
+        s_fin = StageExecutionSummary(
+            stage=MultiAgentStageName.FINALIZE, round_number=0, status="completed", elapsed_ms=0.5
+        )
+        s_fail = StageExecutionSummary(
+            stage=MultiAgentStageName.PLANNER,
+            round_number=0,
+            status="failed",
+            elapsed_ms=3.0,
+            provider_allowance=2,
+            provider_requests_attempted=1,
+            provider_requests_failed=1,
+            failure_reason="provider_api_error",
+        )
+
+        def _pc(attempted: int, succeeded: int, failed: int = 0) -> ProviderRequestCounters:
+            return _zero_provider_counters().model_copy(
+                update={
+                    "attempted_requests": attempted,
+                    "succeeded_requests": succeeded,
+                    "failed_requests": failed,
+                    "sync_generate_content_attempts": attempted,
+                }
+            )
+
+        metrics_complete = MultiAgentExecutionMetrics(
+            provider_counters=_pc(5, 5),
+            tool_calls_admitted=2,
+            tool_calls_succeeded=2,
+            tool_calls_failed=0,
+            tool_calls_interrupted=0,
+            tool_calls_by_tool=(("grouped_aggregation", 1), ("execute_validated_sql", 1)),
+            evidence_record_count=2,
+            retained_report_evidence_count=len(report_complete.evidence_records),
+            recoverable_tool_failures=0,
+            rounds_analyzed=1,
+            reanalysis_rounds_executed=0,
+            native_tool_calling_verified=True,
+            tool_context_elapsed_seconds=0.05,
+            total_elapsed_ms=25.0,
+            stage_summaries=(s_init, s_plan, s_a1, s_v1, s_rep, s_fin),
+        )
+        metrics_partial = metrics_complete.model_copy(
+            update={"retained_report_evidence_count": len(report_partial.evidence_records)}
+        )
+        metrics_insuff = MultiAgentExecutionMetrics(
+            provider_counters=_pc(4, 4),
+            tool_calls_admitted=2,
+            tool_calls_succeeded=2,
+            tool_calls_failed=0,
+            tool_calls_interrupted=0,
+            tool_calls_by_tool=(("grouped_aggregation", 1), ("execute_validated_sql", 1)),
+            evidence_record_count=2,
+            retained_report_evidence_count=0,
+            recoverable_tool_failures=0,
+            rounds_analyzed=1,
+            reanalysis_rounds_executed=0,
+            native_tool_calling_verified=True,
+            tool_context_elapsed_seconds=0.05,
+            total_elapsed_ms=20.0,
+            stage_summaries=(s_init, s_plan, s_a1, s_v1, s_rep_det, s_fin),
+        )
+        metrics_planner_na = MultiAgentExecutionMetrics(
+            provider_counters=_pc(1, 1),
+            tool_calls_admitted=0,
+            tool_calls_succeeded=0,
+            tool_calls_failed=0,
+            tool_calls_interrupted=0,
+            tool_calls_by_tool=(),
+            evidence_record_count=0,
+            retained_report_evidence_count=0,
+            recoverable_tool_failures=0,
+            rounds_analyzed=0,
+            reanalysis_rounds_executed=0,
+            native_tool_calling_verified=False,
+            tool_context_elapsed_seconds=0.0,
+            total_elapsed_ms=4.0,
+            stage_summaries=(s_init, s_plan, s_pna, s_fin),
+        )
+        metrics_failed = MultiAgentExecutionMetrics(
+            provider_counters=_pc(1, 0, failed=1),
+            tool_calls_admitted=0,
+            tool_calls_succeeded=0,
+            tool_calls_failed=0,
+            tool_calls_interrupted=0,
+            tool_calls_by_tool=(),
+            evidence_record_count=0,
+            retained_report_evidence_count=0,
+            recoverable_tool_failures=0,
+            rounds_analyzed=0,
+            reanalysis_rounds_executed=0,
+            native_tool_calling_verified=False,
+            tool_context_elapsed_seconds=0.0,
+            total_elapsed_ms=4.0,
+            stage_summaries=(s_init, s_fail),
+        )
+
+        states = {
+            "complete": MultiAgentWorkflowState(
+                question="Revenue by region and exact order records?",
+                dataset_fingerprint=bounded.dataset_fingerprint,
+                dataset_profile_id=bounded.dataset_profile_id,
+                status=MultiAgentWorkflowStatus.COMPLETED,
+                answer_status=report_complete.answer_status,
+                answer_completeness=report_complete.answer_completeness,
+                current_round=1,
+                reanalysis_rounds_executed=0,
+                plan=exec_plan,
+                verification_history=(val_ver_complete,),
+                report=report_complete,
+                tool_failures=(
+                    SanitizedToolFailureSummary(
+                        tool_name="execute_validated_sql",
+                        code="UNAUTHORIZED_COLUMN",
+                        reason="TOOL_EXECUTION_ERROR",
+                        message="Sanitized tool error.",
+                        retryable=True,
+                    ),
+                ),
+                stage_summaries=metrics_complete.stage_summaries,
+                metrics=metrics_complete,
+            ).to_snapshot(),
+            "partial": MultiAgentWorkflowState(
+                question="Revenue by region and exact order records?",
+                dataset_fingerprint=bounded.dataset_fingerprint,
+                dataset_profile_id=bounded.dataset_profile_id,
+                status=MultiAgentWorkflowStatus.COMPLETED,
+                answer_status=report_partial.answer_status,
+                answer_completeness=report_partial.answer_completeness,
+                current_round=1,
+                reanalysis_rounds_executed=0,
+                plan=exec_plan,
+                verification_history=(val_ver_partial,),
+                report=report_partial,
+                stage_summaries=metrics_partial.stage_summaries,
+                metrics=metrics_partial,
+            ).to_snapshot(),
+            "clarification": MultiAgentWorkflowState(
+                question="Best performance?",
+                dataset_fingerprint=bounded.dataset_fingerprint,
+                dataset_profile_id=bounded.dataset_profile_id,
+                status=MultiAgentWorkflowStatus.COMPLETED,
+                answer_status=report_clar.answer_status,
+                answer_completeness=report_clar.answer_completeness,
+                current_round=0,
+                reanalysis_rounds_executed=0,
+                plan=clar_plan,
+                report=report_clar,
+                stage_summaries=metrics_planner_na.stage_summaries,
+                metrics=metrics_planner_na,
+            ).to_snapshot(),
+            "unsupported": MultiAgentWorkflowState(
+                question="Predict churn?",
+                dataset_fingerprint=bounded.dataset_fingerprint,
+                dataset_profile_id=bounded.dataset_profile_id,
+                status=MultiAgentWorkflowStatus.COMPLETED,
+                answer_status=report_unsup.answer_status,
+                answer_completeness=report_unsup.answer_completeness,
+                current_round=0,
+                reanalysis_rounds_executed=0,
+                plan=unsup_plan,
+                report=report_unsup,
+                stage_summaries=metrics_planner_na.stage_summaries,
+                metrics=metrics_planner_na,
+            ).to_snapshot(),
+            "insufficient": MultiAgentWorkflowState(
+                question="Revenue by region and exact order records?",
+                dataset_fingerprint=bounded.dataset_fingerprint,
+                dataset_profile_id=bounded.dataset_profile_id,
+                status=MultiAgentWorkflowStatus.COMPLETED,
+                answer_status=report_insuff.answer_status,
+                answer_completeness=report_insuff.answer_completeness,
+                current_round=1,
+                reanalysis_rounds_executed=0,
+                plan=exec_plan,
+                verification_history=(val_ver_insuff,),
+                report=report_insuff,
+                stage_summaries=metrics_insuff.stage_summaries,
+                metrics=metrics_insuff,
+            ).to_snapshot(),
+            "failed": MultiAgentWorkflowState(
+                question="Revenue by region and exact order records?",
+                dataset_fingerprint=bounded.dataset_fingerprint,
+                dataset_profile_id=bounded.dataset_profile_id,
+                status=MultiAgentWorkflowStatus.FAILED,
+                failure=FlowFailureInfo(
+                    error_code="ORCHESTRATION_PROVIDER_ERROR",
+                    error_type="OrchestrationProviderError",
+                    message="LLM provider request failed during workflow execution.",
+                    reason="provider_api_error",
+                    http_status=503,
+                ),
+                stage_summaries=metrics_failed.stage_summaries,
+                metrics=metrics_failed,
+            ).to_snapshot(),
+        }
+
+        forbidden_markers = (
+            "AIzaSy",
+            "DuckDBPyConnection",
+            "AnalyticalSession",
+            "AnalyticalToolContext",
+            "tool_args",
+            "Traceback",
+            "crewai",
+            "GeminiCompletion",
+        )
+
+        serialized: dict[str, dict[str, object]] = {}
+        for label, st in states.items():
+            dumped = st.model_dump(mode="json")
+            raw_json = json.dumps(dumped, allow_nan=False)
+            parsed = json.loads(raw_json)
+            serialized[label] = parsed
+            for marker in forbidden_markers:
+                assert marker not in raw_json, f"Forbidden marker '{marker}' leaked in '{label}'"
+            # Confirm strict round-trip validation of serialized JSON back into Pydantic model.
+            rehydrated = MultiAgentWorkflowState.model_validate(parsed)
+            assert rehydrated.status is st.status
+            assert rehydrated.answer_status is st.answer_status
+            assert rehydrated.answer_completeness is st.answer_completeness
+
+        # Verify exact precision & type fidelity in the serialized complete report.
+        comp = serialized["complete"]
+        assert comp["status"] == "completed"
+        assert comp["answer_status"] == "answered"
+        assert comp["answer_completeness"] == "complete"
+        rep_json = comp["report"]
+        assert isinstance(rep_json, dict)
+        assert rep_json["report_title"] != "Model-Suggested Regional Revenue Headline"
+        assert (
+            rep_json["unverified_commentary"]["suggested_title"]
+            == "Model-Suggested Regional Revenue Headline"
+        )
+        # Composite round/finding references preserved cleanly.
+        vf_refs = [(f["round_number"], f["finding_id"]) for f in rep_json["verified_findings"]]
+        assert vf_refs == [(1, "F1"), (1, "F2"), (1, "F3"), (1, "F4")]
+        assert rep_json["verified_findings"][1]["finding"]["verified_value"] == "9007199254740993"
+        assert (
+            rep_json["verified_findings"][2]["finding"]["verified_value"]
+            == "12345678901234567890.12345"
+        )
+        assert rep_json["verified_findings"][3]["finding"]["verified_value"] is None
+
+        # Verify EvidenceRecord JSON representations (ISO date, UTC ISO datetime, exact_int_string,
+        # decimal_string, null, finite float).
+        sql_ev_json = [
+            rec for rec in rep_json["evidence_records"] if rec["evidence_id"] == sql_res.evidence_id
+        ][0]
+        col_reps = {c["name"]: c["json_representation"] for c in sql_ev_json["result"]["columns"]}
+        assert col_reps["order_date"] == "iso_date"
+        assert col_reps["recorded_at"] == "iso_datetime"
+        assert col_reps["exact_units"] == "exact_int_string"
+        assert col_reps["exact_dec"] == "decimal_string"
+        assert col_reps["revenue"] == "float"
+        rows = sql_ev_json["result"]["rows"]
+        assert rows[0]["order_date"] == "2025-01-10"
+        assert rows[0]["recorded_at"].endswith("+00:00")
+        assert rows[0]["exact_units"] == "9007199254740993"
+        assert rows[0]["exact_dec"] == "12345678901234567890.12345"
+        assert rows[0]["revenue"] == 100.5
+        assert rows[2]["revenue"] is None
+
+        # Verify validated ChartSpec has zero embedded data arrays & chart extraction is JSON-safe.
+        charts = rep_json["validated_chart_specs"]
+        assert len(charts) == 1
+        assert charts[0]["chart_type"] == "bar"
+        assert charts[0]["authoritative_title"] != "Suggested Bar Title"
+        assert charts[0]["unverified_presentation"]["suggested_title"] == "Suggested Bar Title"
+        assert "data" not in charts[0] and "points" not in charts[0] and "rows" not in charts[0]
+        chart_pts = states["complete"].get_chart_data("rev_by_region")
+        assert chart_pts is not None and len(chart_pts) == 2
+        assert json.dumps(list(chart_pts), allow_nan=False)
+
+        # Verify remaining outcomes serialize expected semantic/technical fields.
+        assert serialized["partial"]["answer_completeness"] == "partial"
+        assert serialized["clarification"]["answer_status"] == "needs_clarification"
+        assert serialized["clarification"]["report"]["rounds_analyzed"] == 0
+        assert serialized["clarification"]["report"]["effective_verification_decision"] is None
+        assert serialized["unsupported"]["answer_status"] == "unsupported"
+        assert serialized["insufficient"]["answer_status"] == "insufficient_evidence"
+        assert serialized["insufficient"]["report"]["verified_findings"] == []
+        assert serialized["failed"]["status"] == "failed"
+        assert serialized["failed"]["report"] is None
+        assert states["failed"].get_evidence(agg_res.evidence_id) is None
+
+        # Confirm zero eager framework imports.
+        assert "crewai" not in sys.modules
+        assert "google.genai" not in sys.modules
+    finally:
+        tool_ctx.release()
+        session.close()

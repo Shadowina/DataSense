@@ -1,4 +1,6 @@
-# API Specification (MVP)
+# API Specification (MVP — Proposed)
+
+> **Status: Proposed (Phase 4 — Not Implemented).** No FastAPI endpoints or HTTP services exist yet in the repository; this specification defines the target Phase 4 API contract over the Phase 3 AI engine.
 
 Base path: `/api/v1`. All responses use JSON except CSV upload. Use consistent error envelopes and request IDs.
 
