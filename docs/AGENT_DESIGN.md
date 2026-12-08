@@ -3,7 +3,7 @@
 ## Core rule
 Do not create an agent for work that deterministic code can perform more accurately, cheaply, and reproducibly. Dataset profiling, arithmetic, SQL execution, and chart validation are tools/services, not agents.
 
-## Roles *(Phase 3 Complete — Investigation Planner [3.2], Data Analyst [3.3], Verification Analyst [3.4], Report Generator [3.5], Integrated Multi-Agent Flow [3.6, `a19480a`], and Phase 3.7 closure accepted offline; commit and merge into `main` pending — full specifications in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md` and `docs/PROJECT_HANDOVER.md`)*
+## Roles *(Phase 3 Complete — Investigation Planner [3.2], Data Analyst [3.3], Verification Analyst [3.4], Report Generator [3.5], Integrated Multi-Agent Flow [3.6], and Phase 3.7 closure committed at `db87632` and merged into `main` via PR #5 at `9477c44` — full specifications in `docs/MULTI_AGENT_WORKFLOW_DESIGN.md` and `docs/PROJECT_HANDOVER.md`)*
 
 ### 1. Investigation Planner *(Implemented — Phase 3.2, Verified Offline)*
 Goal: translate a user question and bounded dataset metadata (`BoundedDatasetContext`) into a small, executable `CandidateInvestigationPlan` (or explicitly flag `needs_clarification` / `unsupported`).

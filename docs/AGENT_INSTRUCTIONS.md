@@ -25,14 +25,10 @@ You are implementing DataSense, a portfolio-quality autonomous data analysis app
 - Add tests for every new core behavior.
 - Avoid premature abstractions and unnecessary agent count.
 
-## First milestone constraints
-For Phase 0/1:
-- Do not install CrewAI, LangChain, Redis, PostgreSQL, or frontend dependencies yet unless explicitly requested.
-- Implement only a deterministic CSV profiling package and its tests.
-- Use a small synthetic fixture, not private user data.
-- Output stable JSON-compatible Pydantic models.
-- Include explicit errors for invalid/oversized/empty/malformed input.
-- Keep the profiler independent of FastAPI and any LLM provider.
+## Historical Phase 0/1 constraints *(Completed — Retained for Historical Context)*
+During Phase 0/1 initial engine bring-up, the following constraints applied and were satisfied:
+- CrewAI, LangChain, Redis, PostgreSQL, and frontend dependencies were deferred while building the standalone deterministic CSV profiler (`datasense.profiling`) independent of FastAPI and any LLM provider.
+- For **Phase 4** full-stack implementation (`4.2`–`4.9`), follow `docs/FULL_STACK_APPLICATION_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`, `docs/API_SPEC.md`, `docs/DATABASE_SCHEMA.md`, and `docs/TECHNICAL_DEBT.md` (preserving existing Phase 0–3 engine pins and public interfaces unchanged, deferring Redis, and keeping `TD-008` isolation mandatory before untrusted execution).
 
 ## Completion report format
 At the end of each milestone report:
