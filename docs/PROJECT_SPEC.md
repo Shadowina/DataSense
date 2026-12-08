@@ -1,5 +1,7 @@
 # Product and Technical Specification
 
+> **Implementation Status Notice:** Phases 0–3 (deterministic CSV validation & profiling, hardened in-memory DuckDB analytical engine, SQLGlot AST SQL validator, six analytical tools, and 4-agent CrewAI Flow orchestration) are **implemented, tested offline (`527` passed), and merged into `main` (`9477c44`)**. Full-stack application components (FastAPI `/api/v1`, PostgreSQL persistence & durable queue, authentication, private storage, `TD-008` isolated Linux container workers, preferred LLM gateway, and React + TypeScript UI) remain **Proposed (Phase 4 — Not Implemented)**; see `docs/FULL_STACK_APPLICATION_DESIGN.md`, `docs/API_SPEC.md`, and `docs/DATABASE_SCHEMA.md`.
+
 ## 1. Product
 DataSense helps a user investigate a tabular dataset using natural-language questions. It combines deterministic data processing with a bounded multi-agent workflow.
 

@@ -9,7 +9,7 @@
 > - **Deferred:** Intentionally postponed engineering improvements tracked in `docs/TECHNICAL_DEBT.md`.
 > - **Outstanding security requirements:** Mandatory hardening gates (especially `TD-008` OS/process-level execution isolation and Phase 4 access controls) required before public or multi-tenant deployment.
 >
-> **Acceptance & Branch Status:** Phase 3 implementation is **complete**, and Phase 3.7 (Integration Testing, Closure, and Application Handover) has been **reviewed and accepted offline** (`527` passed, `1` intentionally skipped, `0` warnings). Final commit of Phase 3.7 on `feature/multi-agent-workflow` and merge into `main` remain **pending**. DataSense is **not** production-ready, deployed, or proven secure for untrusted public multi-tenant execution.
+> **Acceptance & Branch Status:** Phase 3 implementation (`3.1`–`3.7`) is **complete**, reviewed and accepted offline (`527` passed, `1` intentionally skipped, `0` reported pytest warnings; in-process CrewAI emits `13` upstream deprecation warnings), committed (`db87632` for Phase 3.7), pushed, and merged into `main` via **PR #5** at `9477c44`. **Phase 4.1A** (read-only repository audit) is **accepted**; **Phase 4.1B** (application architecture & documentation on `docs/phase-4-application-design`) is **current (pending review)**; Phases **4.2–4.9** remain **Proposed (Not Implemented)**. DataSense is **not** production-ready, Linux-verified, live-tool/multi-agent validated, or proven secure for untrusted public multi-tenant execution (`TD-008` remains **Open**).
 
 ---
 
@@ -40,14 +40,14 @@ DataSense is a portfolio-quality autonomous tabular data analysis assistant: a u
 | Phase 2.2 — SQLGlot AST SQL safety & validation | **Implemented and tested** | Committed & merged into `main`. 59-node positive allowlist, 15 error codes, `datasense.query.v3`, `TD-007` mitigated. |
 | Phase 2.3 — CrewAI + native Gemini integration & smoke Crew/Flow | **Implemented and tested** *(minimal live smoke verified once in 2.3.3 on `gemini-3.5-flash-lite`)* | Merged via PR #3 (`653034c`). Live smoke verified minimal structured-output connectivity only (not production readiness). |
 | Phase 2.4 — Analytical tool core, 6 CrewAI adapters, provider budget, single-agent harness | **Implemented and tested (offline); Implemented but not live-model validated** | Merged via PR #4 (`8ed9ca4`). Single-agent `run_analytical_investigation()` preserved intact for Phase 5 Baseline A. |
-| Phase 3.1 — Multi-agent architecture & workflow contracts | **Implemented (docs)** | Committed on `feature/multi-agent-workflow` (`ebe7ade`). |
-| Phase 3.2 — Investigation Planner & deterministic plan validator | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`715ea12`). Zero-tool Planner, value-minimized `BoundedDatasetContext`, Kahn DAG validator. |
-| Phase 3.3 — Data Analyst & deterministic claim-level verification | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`bc713e5`). Least-privilege stage tools, composite `(round_number, finding_id)`, Phase 2 `1e-9`/`1e-6` tolerance parity. |
-| Phase 3.4 — Verification Analyst & bounded re-analysis policy | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`679724f`). Zero-tool Verifier, authoritative handoff revalidation, deterministic Round 2 admission policy. |
-| Phase 3.5 — Report Generator & evidence-backed report/chart assembly | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`1b6ac6e`). Zero-tool Reporter, fail-closed `ChartSpec`, detached `get_chart_data()`, zero-SDK deterministic non-answer path. |
-| Phase 3.6 — Integrated Multi-Agent CrewAI Flow & stage-scoped budgets | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`a19480a`). Acyclic Flow DAG, `StageScopedProviderBudget`, `run_multi_agent_investigation()`. |
-| Phase 3.7 — Integration closure, serialization verification, & handover | **Accepted (verified offline); commit & merge into `main` pending** | Phase 3 implementation complete; accepted on `feature/multi-agent-workflow` on top of `a19480a` (commit & merge into `main` pending). |
-| Phase 4 — FastAPI, PostgreSQL, React, & `TD-008` worker isolation | **Proposed (Not Implemented)** | **Outstanding security requirement:** `TD-008` mandatory before public/multi-tenant execution. |
+| Phase 3.1 — Multi-agent architecture & workflow contracts | **Implemented (docs); merged into `main`** | Committed (`ebe7ade`), merged into `main` via PR #5 (`9477c44`). |
+| Phase 3.2 — Investigation Planner & deterministic plan validator | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`715ea12`), merged into `main` via PR #5 (`9477c44`). Zero-tool Planner, value-minimized `BoundedDatasetContext`, Kahn DAG validator. |
+| Phase 3.3 — Data Analyst & deterministic claim-level verification | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`bc713e5`), merged into `main` via PR #5 (`9477c44`). Least-privilege stage tools, composite `(round_number, finding_id)`, Phase 2 `1e-9`/`1e-6` tolerance parity. |
+| Phase 3.4 — Verification Analyst & bounded re-analysis policy | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`679724f`), merged into `main` via PR #5 (`9477c44`). Zero-tool Verifier, authoritative handoff revalidation, deterministic Round 2 admission policy. |
+| Phase 3.5 — Report Generator & evidence-backed report/chart assembly | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`1b6ac6e`), merged into `main` via PR #5 (`9477c44`). Zero-tool Reporter, fail-closed `ChartSpec`, detached `get_chart_data()`, zero-SDK deterministic non-answer path. |
+| Phase 3.6 — Integrated Multi-Agent CrewAI Flow & stage-scoped budgets | **Implemented and tested (offline); Implemented but not live-model validated** | Committed (`a19480a`), merged into `main` via PR #5 (`9477c44`). Acyclic Flow DAG, `StageScopedProviderBudget`, `run_multi_agent_investigation()`. |
+| Phase 3.7 — Integration closure, serialization verification, & handover | **Implemented and tested (offline); merged into `main`** | Committed (`db87632`), Phase 3 merged into `main` via PR #5 (`9477c44`). Traceability matrix, ambiguity closure, JSON serialization verification, offline Demos A–D, & `docs/PROJECT_HANDOVER.md`. |
+| Phase 4 — Full-Stack Application Integration (`4.1`–`4.9`) | **In Progress (`4.1A` Accepted, `4.1B` Current Doc Milestone; `4.2`–`4.9` Proposed)** | Canonical design in `docs/FULL_STACK_APPLICATION_DESIGN.md`. **Outstanding security requirement:** `TD-008` (isolating both profiling and analysis) remains **Open** and mandatory before untrusted execution. |
 | Phase 5 — Synthetic retail benchmark & baseline evaluation | **Proposed (Not Implemented)** | Compares deterministic baseline vs. Phase 2 single-agent vs. Phase 3 multi-agent. |
 | Phase 6 — Containerized deployment & portfolio presentation | **Proposed (Not Implemented)** | Docker/CI, managed PostgreSQL, private object storage, secret manager. |
 
@@ -66,8 +66,9 @@ Datasense/
 │   ├── ANALYTICAL_TOOL_DESIGN.md         # Phase 2.4 tool architecture & CrewAI 1.15.45 probes
 │   ├── API_SPEC.md                       # [PROPOSED] Phase 4 FastAPI /api/v1 contract
 │   ├── ARCHITECTURE.md                   # End-to-end implemented & proposed system architecture
-│   ├── DATABASE_SCHEMA.md                # [PROPOSED] Phase 4 PostgreSQL schema proposal
-│   ├── IMPLEMENTATION_PLAN.md            # Authoritative 7-phase roadmap (Phase 0..6)
+│   ├── DATABASE_SCHEMA.md                # [PROPOSED] Phase 4 PostgreSQL schema & durable queue proposal
+│   ├── FULL_STACK_APPLICATION_DESIGN.md  # [PROPOSED] Canonical Phase 4 architecture, ADRs, TD-008, gateway, queue, auth, UI
+│   ├── IMPLEMENTATION_PLAN.md            # Authoritative 7-phase roadmap (Phase 0..6; Phase 4.1..4.9)
 │   ├── MULTI_AGENT_WORKFLOW_DESIGN.md    # Phase 3 architecture, contracts, & budget/state design
 │   ├── PROJECT_HANDOVER.md               # This technical handover document
 │   ├── PROJECT_SPEC.md                   # Product & technical specification
@@ -113,7 +114,7 @@ Datasense/
 - **Verified Platform Scope:** **Windows (`win_amd64`), Python `3.12.10`, `pip==26.3`**. Linux and macOS lockfiles and runtime deployment parity have **not** yet been verified (deferred to Phase 4/6).
 - **Dependency Lockfiles (`133` total unchanged pins):**
   - `backend/requirements.txt`: `129` pinned runtime distributions (preserving `; sys_platform == "win32"` markers on Windows-only packages).
-  - `backend/requirements-dev.txt`: `-r requirements.txt` + `4` dev-only pins (`iniconfig`, `pluggy`, `pytest==9.2.0`, `ruff==0.15.10`).
+  - `backend/requirements-dev.txt`: `-r requirements.txt` + `4` dev-only pins (`iniconfig==2.3.1`, `pluggy==1.7.0`, `pytest==9.2.0`, `ruff==0.17.6`).
 - **Key Pinned Libraries:**
   - `crewai==1.15.45` (`crewai[google-genai]`, native provider without LiteLLM or Vertex AI)
   - `google-genai==1.65.0`
@@ -122,7 +123,7 @@ Datasense/
   - `sqlglot==30.35.0`
   - `pandas==3.1.1`
   - `python-dotenv==1.2.4`
-  - `pytest==9.2.0`, `ruff==0.15.10`
+  - `pytest==9.2.0`, `ruff==0.17.6`
 - **Virtual Environment:** Located at `backend\.venv\Scripts\python.exe` (never commit `backend\.venv`). Reproduce via instructions in `README.md`.
 
 ---
@@ -140,15 +141,16 @@ Datasense/
 | Phase 3.4 | `679724f` | Verification Analyst stage, authoritative handoff revalidation, composite `FindingRef`, Round 2 admission policy — `492` offline tests. |
 | Phase 3.5 | `1b6ac6e` | Report Generator stage, `AcceptedFindingsBundle`, fail-closed `ChartSpec`, detached `get_chart_data()`, zero-SDK deterministic non-answer assembly — `507` offline tests. |
 | Phase 3.6 | `a19480a` | Acyclic `MultiAgentInvestigationFlow`, `StageScopedProviderBudget`, `run_multi_agent_investigation()`, Planner non-answer short-circuit, atomic `_claim_lock` guards, cooperative deadlines — `526` offline tests. |
-| Phase 3.7 | *(Accepted — commit & merge into `main` pending)* | Integration traceability matrix, Scenario 15/16/post-`COMPLETED` runner closure, application-facing JSON serialization verification (`527` offline tests), offline Demonstrations A–D, documentation closure, and `docs/PROJECT_HANDOVER.md`. |
+| Phase 3.7 | `db87632` -> Phase 3 merged `9477c44` (PR #5) | Integration traceability matrix, Scenario 15/16/post-`COMPLETED` runner closure, application-facing JSON serialization verification (`527` offline tests, `1` skipped, `0` warnings), offline Demonstrations A–D, documentation closure, and `docs/PROJECT_HANDOVER.md`. |
 
 ---
 
 ## 6. Current Branch and Committed HEAD
 
-- **Active Git Branch:** `feature/multi-agent-workflow`
-- **Last Committed HEAD (Accepted Phase 3.6):** `a19480a` (`feat: integrate bounded multi-agent investigation workflow`)
-- **Phase 3.7 Status:** Phase 3 implementation is complete and Phase 3.7 is accepted offline on top of `a19480a`; final commit on `feature/multi-agent-workflow` and merge into `main` remain pending.
+- **Phase 3 Baseline Branch & Committed HEAD (`main` / local `origin/main`):** `9477c44` (`Merge pull request #5 from Shadowina/feature/multi-agent-workflow`; remote GitHub currency not independently verified during offline audit)
+- **Phase 3.7 Commit (on `feature/multi-agent-workflow`):** `db87632` (`test: finalize multi-agent integration and project handover`)
+- **Active Documentation Branch (Phase 4.1B):** `docs/phase-4-application-design` (branched from `9477c44`)
+- **Repository Status:** Phase 3 (`3.1`–`3.7`) is complete, accepted offline, committed, and merged into `main` via **PR #5** (`9477c44`). Phase 4.1A (audit) is accepted; Phase 4.1B (documentation-only design alignment) is pending review; Phase 4.2–4.9 implementation has not started.
 
 ---
 
@@ -163,7 +165,7 @@ profiling ──▶ analytics ──▶ validation ──▶ tools ──▶ orc
 Importing `datasense.profiling`, `datasense.analytics`, `datasense.validation`, `datasense.llm`, `datasense.tools`, or `datasense.orchestration` **never** imports `crewai` or `google.genai`, never reads credentials, never writes to disk, and never initiates network calls.
 
 ### Component Responsibilities
-- **`datasense.profiling`:** Bounded RFC-4180 CSV ingestion (`load_csv`), single-pass immutable `ProfiledDataset` (`load_and_profile_csv`), conservative type inference, exact Python `int` bounds, scaled float stats, missingness/duplicate/warning analysis.
+- **`datasense.profiling`:** Bounded RFC-4180 CSV ingestion (`load_csv`), public deterministic profiler (`profile_csv`), conservative type inference, exact Python `int` bounds, scaled float stats, missingness/duplicate/warning analysis. *(Internal single-pass helper `load_and_profile_csv` and `ProfiledDataset` live in `datasense.profiling.profiler` and are NOT public exports in `datasense.profiling.__all__`; Phase 4 workers use public `profile_csv()` and `AnalyticalSession.from_csv()`.)*
 - **`datasense.analytics`:** Caller-owned `AnalyticalSession` wrapping a dedicated `:memory:` DuckDB `2.0.1` connection hardened and configuration-locked before data materialization; five trusted analytical operations (`inspect_schema`, `count_rows`, `grouped_aggregation`, `filtered_descriptive_stats`, `pearson_correlation`); `EvidenceRecord` (`datasense.query.v2`).
 - **`datasense.validation`:** Fail-closed SQLGlot DuckDB AST allowlist (`59` node classes + strict per-node argument keys), schema/type/derived-integer precision validation, comment-free canonical SQL round-trip verification, and `execute_validated_sql(session, sql)` (`datasense.query.v3`).
 - **`datasense.llm`:** Sanitized frozen `LLMConfig` (`from_env`/`from_mapping`), idempotent pre-import CrewAI privacy/storage initialization (`initialize_crewai_runtime`), native `GeminiCompletion` factory (`build_crewai_llm`), thread-safe global `ProviderRequestBudget` (`1..30`) + atomic `StageScopedProviderBudget`, and fail-fast `LLMContextOverflowError` proxy.
@@ -183,9 +185,10 @@ Importing `datasense.profiling`, `datasense.analytics`, `datasense.validation`, 
 > **FastAPI Readiness Confirmation:** Future Phase 4 FastAPI/worker integration depends **exclusively** on DataSense-owned Pydantic contracts and Python functions below—zero CrewAI runtime types (`Flow`, `Crew`, `Agent`, `Task`, `CrewOutput`, `BaseLLM`) or DuckDB connection handles cross the public boundary.
 
 ### Primary Entry Points
-1. **`AnalyticalSession`** (`datasense.analytics`):
-   - `AnalyticalSession.from_csv(source: CSVSource, *, profiler_config: ProfilerConfig | None = None, analytics_config: AnalyticsConfig | None = None, source_name: str | None = None) -> AnalyticalSession` (`source` accepts file path or binary/text stream such as `io.BytesIO`, not raw CSV string).
-   - `AnalyticalSession.from_prepared(prepared: ProfiledDataset, *, analytics_config: AnalyticsConfig | None = None) -> AnalyticalSession`.
+1. **CSV Profiling (`datasense.profiling`) & `AnalyticalSession` (`datasense.analytics`):**
+   - `profile_csv(source: CSVSource, config: ProfilerConfig | None = None, *, source_name: str | None = None) -> DatasetProfile` (public profiling entrypoint for Phase 4 profiling workers).
+   - `AnalyticalSession.from_csv(source: CSVSource, *, profiler_config: ProfilerConfig | None = None, analytics_config: AnalyticsConfig | None = None, source_name: str | None = None) -> AnalyticalSession` (`source` accepts file path or binary/text stream such as `io.BytesIO`, not raw CSV string; public entrypoint for Phase 4 analytical workers).
+   - `AnalyticalSession.from_prepared(prepared: ProfiledDataset, *, analytics_config: AnalyticsConfig | None = None) -> AnalyticalSession` *(accepts internal `datasense.profiling.profiler.ProfiledDataset`, which is not exported in `datasense.profiling.__all__`; Phase 4 preserves public interfaces without promoting internal helpers)*.
    - Context manager (`with session:`), idempotent `close()`, read-only properties `is_closed`, `config`, `profile` (fresh copy), `dataset_fingerprint`, `schema` (defensive deep copy), `policy`.
    - **Private/Internal (NEVER expose to agents or API):** `_execute_trusted_sql`, `_conn`, `_prepared`.
 2. **`LLMConfig`** (`datasense.llm`):
@@ -212,11 +215,11 @@ Importing `datasense.profiling`, `datasense.analytics`, `datasense.validation`, 
    - **Post-`COMPLETED` integrity / interruption propagation:** Even when `raise_on_failure=False`, a duplicate-execution or integrity exception raised *after* `COMPLETED` propagates `OrchestrationStateError` (never returns a stale `COMPLETED` state), and `KeyboardInterrupt`/`SystemExit` always propagate untouched after guaranteed `tool_context.release()`.
 4. **`MultiAgentWorkflowConfig`** (`datasense.orchestration`): Frozen, `extra="forbid"`.
    - `provider_budget: ProviderRequestBudgetConfig` (`max_provider_requests` `1..30`, default **`16`**).
-   - `tool_execution: ToolExecutionConfig` (`max_total_tool_calls=12`, `max_identical_calls=2`, `max_execution_seconds=60.0`, `max_evidence_records=12`, `max_total_evidence_bytes=8*1024*1024`).
+   - `tool_execution: ToolExecutionConfig` (`max_total_tool_calls=12`, `max_identical_calls=2`, `max_tool_wall_clock_seconds=60.0`, `max_evidence_records=12`, `max_total_evidence_bytes=8*1024*1024`).
    - Advisory stage ceilings (each `1..30`): Planner `2`, Analyst Rd 1 `6`, Verifier Rd 1 `2`, Analyst Rd 2 `4`, Verifier Rd 2 `2`, Reporter `2`.
    - Mandatory downstream reserves: `min_analyst_round1_requests=2` (`1..6`), `min_verifier_round1_reserve=2` (`1..4`), `min_verifier_round2_reserve=2` (`1..4`), `min_reporter_reserve=2` (`0..4`).
-   - Rounds & iterations: `max_plan_steps=8` (`1..8`), `max_reanalysis_rounds=1` (`0..1`), `max_reanalysis_steps=4` (`1..4`), `planner_max_iter=3`, `analyst_round1_max_iter=8`, `analyst_round2_max_iter=5`, `verifier_max_iter=3`, `reporter_max_iter=3`.
-   - Payload & chart controls: `max_context_payload_bytes=24_576`, `max_verification_input_bytes=32_768`, `max_report_input_bytes=32_768`, `max_charts=3` (`0..3`), `max_chart_points=50` (`2..200`), `max_chart_series=10` (`1..20`), `allow_truncated_chart_evidence=False`, `use_deterministic_report_when_no_accepted_findings=True`.
+   - Rounds & iterations: `max_plan_steps=8` (`1..8`), `max_reanalysis_rounds=1` (`0..1`), `max_reanalysis_steps=4` (`1..6`), `planner_max_iter=3`, `analyst_round1_max_iter=8`, `analyst_round2_max_iter=5`, `verifier_max_iter=3`, `reporter_max_iter=3`.
+   - Payload & chart controls: `max_context_payload_bytes=24_576`, `max_verification_input_bytes=32_768`, `max_report_input_bytes=32_768`, `max_charts=4` (`0..4`), `max_chart_points=100` (`2..500`), `max_chart_series=12` (`1..50`), `allow_truncated_chart_evidence=False`, `use_deterministic_report_when_no_accepted_findings=True`.
    - Tolerances & deadlines: `float_abs_tolerance=1e-9`, `float_rel_tolerance=1e-6`, `min_remaining_wall_clock_seconds=5.0`, `cooperative_workflow_deadline_seconds=180.0` (`5.0..600.0` or `None`).
    - Locked safety: `fail_fast_on_context_overflow: Literal[True] = True`.
 5. **Key Output & Metrics Models (`datasense.orchestration`):**
@@ -224,7 +227,7 @@ Importing `datasense.profiling`, `datasense.analytics`, `datasense.validation`, 
    - `MultiAgentExecutionMetrics` & `StageExecutionSummary` (reconciled global vs. stage provider, tool-outcome, `tool_calls_by_tool`, and evidence counts).
    - `FinalAnalyticalReport` (frozen; `get_evidence()`, `get_chart_data()`, `model_dump(mode="json")`).
 6. **Public Error Hierarchies:**
-   - `datasense.profiling`: `ProfilingError`, `InvalidCSVError`, `FileSizeLimitError`, `RowLimitError`, `ColumnLimitError`, `EmptyDatasetError`.
+   - `datasense.profiling`: `ProfilingError`, `InvalidCSVError`, `EmptyDatasetError`, `FileSizeLimitExceededError`, `RowLimitExceededError`, `ColumnLimitExceededError`, `UnsupportedEncodingError`, `MalformedCSVError`.
    - `datasense.analytics`: `AnalyticsError`, `DatasetRegistrationError`, `SessionClosedError`, `QueryExecutionError`, `QueryTimeoutError`, `ResultLimitExceededError`, `UnsupportedOperationError`.
    - `datasense.validation`: `SQLValidationError` (`SQLValidationErrorCode` — 15 stable codes).
    - `datasense.llm`: `LLMError`, `LLMConfigurationError`, `LLMInitializationError`, `LLMProviderBudgetExceededError`, `LLMContextOverflowError`, `LLMProviderError`, `LLMTimeoutError`.
@@ -286,7 +289,7 @@ PENDING ──▶ PLANNING ──┬──(executable)──▶ ANALYZING (Rd 1)
 | Analytical rounds | Max **`2`** (`1` re-analysis) | `max_reanalysis_rounds` `0..1` | Enforced structurally by acyclic Flow DAG and policy gate. |
 | Tool calls & duplicates | `12` total, `2` identical | `ToolExecutionConfig` | Shared across Data Analyst Rd 1 & Rd 2 without reset; failed admitted attempts consume budget; SQLGlot canonical duplicate keys for SQL. |
 | Evidence store | `12` records, `8 MiB` JSON | `ToolExecutionConfig` | Bounded defensive-snapshot store; zero dangling `evidence_id`s; `16 KiB` UTF-8 LLM preview cap. |
-| Cooperative tool-context clock | **`60.0s`** | `ToolExecutionConfig.max_execution_seconds` | Independent cooperative `time.monotonic()` clock checked before/during tool admission; DuckDB per-query cooperative `connection.interrupt()` (`15.0s`). |
+| Cooperative tool-context clock | **`60.0s`** | `ToolExecutionConfig.max_tool_wall_clock_seconds` | Independent cooperative `time.monotonic()` clock checked before/during tool admission; DuckDB per-query cooperative `connection.interrupt()` (`15.0s`). |
 | Cooperative workflow deadline | **`180.0s`** | `5.0..600.0` or `None` | Evaluated at stage boundaries (before/after each stage and before publishing `COMPLETED`). **Not** hard OS termination (`TD-008` mandatory in Phase 4). |
 
 ---
@@ -314,7 +317,7 @@ PENDING ──▶ PLANNING ──┬──(executable)──▶ ANALYZING (Rd 1)
 
 ## 14. Test Baseline and Reproducible Verification Commands
 
-### Current Offline Baseline (Phase 3 Complete — Phase 3.7 Accepted; Merge into `main` Pending)
+### Current Offline Baseline (Phase 3 Complete — Merged into `main` via PR #5 at `9477c44`)
 - **Offline tests:** **`527` passing**, **`1` intentionally skipped** (`test_live_gemini_dataset_assessment_smoke`, opt-in via `DATASENSE_RUN_LIVE_LLM_TESTS=true`), **`0` warnings** (no warning suppression in `backend/pyproject.toml`).
   - Phase 1–2 closure: `454` | Phase 3.2: `15` | Phase 3.3: `11` | Phase 3.4: `12` | Phase 3.5: `15` | Phase 3.6: `19` | Phase 3.7 serialization gap test: `+1` (`527` total).
 - **Important Caveat:** Test counts are **not** measured line/branch code coverage. Offline mocked-SDK tests verify deterministic contracts, budgets, routing, and sanitization only—they do **not** prove live Gemini schema acceptance, live analytical accuracy, or prompt-injection immunity.
@@ -381,54 +384,50 @@ Full tracking lives in `docs/TECHNICAL_DEBT.md`. Summary of open items:
 
 ---
 
-## 16. Phase 4 Integration Boundary and Next Proposed Milestones
+## 16. Phase 4 Integration Boundary and Approved 9-Milestone Plan
 
-### Proposed Application Integration Flow *(Not Implemented)*
+Canonical architecture, ADRs, `TD-008` controls, preferred outbound LLM gateway, PostgreSQL durable job queue, cookie authentication, private storage, and React frontend design live in **`docs/FULL_STACK_APPLICATION_DESIGN.md`** (with detailed contracts in `docs/API_SPEC.md`, `docs/DATABASE_SCHEMA.md`, `docs/IMPLEMENTATION_PLAN.md`, and `docs/TESTING_AND_EVALUATION.md`).
+
+### Proposed Application Integration Flow *(Approved Architecture — Not Implemented)*
 ```text
-React + TypeScript Frontend
-        │  (HTTPS / JSON + multipart CSV upload)
+React + TypeScript + Vite Frontend
+        │  (HTTPS / JSON + multipart CSV upload + Opaque Cookie + X-CSRF-Token)
         ▼
-FastAPI API Boundary (/api/v1 — docs/API_SPEC.md [PROPOSED])
-        │  (Auth, ownership, request validation, rate limits, safe error envelopes)
+FastAPI API Boundary (/api/v1 — Separate Lightweight Dependency Env; No DuckDB/CrewAI/Docker)
+        │  (Argon2id AuthN, Owner AuthZ, Synchronizer CSRF, Bounded Upload Stream <=10 MiB)
         ▼
-Application Job / Service Boundary ◀──▶ PostgreSQL (docs/DATABASE_SCHEMA.md [PROPOSED])
-        │  (Persist datasets, jobs, traces, findings, reports, bounded evidence)
-        │  (Enqueue/dispatch isolated job)
+PostgreSQL (Sync SQLAlchemy 2.x + Psycopg 3 + Alembic) + Private Dataset Storage
+        │  (Users, Hashed Sessions, Datasets, Analyses, Shared Durable `jobs` Queue, Canonical Reports)
         ▼
-Isolated Ephemeral Analytical Worker (TD-008 — OS memory/CPU/wall-clock limits, unprivileged)
-        │  Calls ONLY public DataSense AI-engine interfaces:
-        │    1. AnalyticalSession.from_csv(...)  [or load_and_profile_csv -> from_prepared]
-        │    2. LLMConfig.from_env(...) / LLMConfig.from_mapping(...)
-        │    3. MultiAgentWorkflowConfig(...)
-        │    4. run_multi_agent_investigation(session, question, config=..., llm_config=..., storage_dir=...)
-        │    5. state.model_dump(mode="json") / state.get_chart_data(chart_id)
-        ▼
-DataSense AI Engine (DuckDB :memory: computation + 4-agent CrewAI Flow)
+Dedicated Trusted Worker Supervisor (Sole Docker Engine API Client; Leases, Fencing, Hard Kill)
+        │  Spawns single-job unprivileged ephemeral Linux containers (RO single CSV, no DB creds):
+        ├──▶ Profiling Worker (--network=none) ──▶ public `profile_csv()`
+        └──▶ Analytical Worker (Gateway-only net) ──▶ `with AnalyticalSession.from_csv(): run_multi_agent_investigation()`
+                     │  (Short-lived job token only; NO real LLM_API_KEY)
+                     ▼
+             Preferred Trusted Outbound LLM Gateway [Compatibility Unverified] ──▶ Google Gemini API
 ```
 
-### Mandatory Phase 4 Engineering & Security Requirements *(All Proposed)*
-1. **Dataset upload validation:** Server-side size/extension/content checks independent of browser MIME/filename; delegate to `load_and_profile_csv`.
-2. **Dataset ownership & authorization:** Enforce per-user ownership on every dataset, profile, analysis, report, chart, evidence, and trace endpoint.
-3. **Secure dataset storage:** Private storage outside web root with server-generated IDs; enforce explicit `Path.is_relative_to()` disjointness between `CREWAI_STORAGE_DIR` and dataset upload root.
-4. **Analysis job lifecycle:** Explicit API/DB job states (`queued`, `running`, `completed`, `failed`, `cancelled`) separated from semantic `ReportAnswerStatus`; start with synchronous vertical slice locally, then add Redis/worker queue.
-5. **Worker/process isolation (`TD-008` — MANDATORY prerequisite):** Run `AnalyticalSession` + `run_multi_agent_investigation()` inside a dedicated ephemeral subprocess or container worker, never in-process inside the FastAPI web server for untrusted traffic.
-6. **Hard OS-level memory, CPU, and wall-clock controls (`TD-008`):** Enforce Linux cgroups v2 / `RLIMIT_AS` + `RLIMIT_CPU` or Windows Job Objects (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) complementing cooperative `180s`/`60s`/`15s` limits.
-7. **Hard cancellation & worker termination (`TD-008`):** `SIGKILL` / `TerminateJobObject` on deadline or user cancellation, updating job status cleanly.
-8. **Restricted worker privileges:** Unprivileged OS user, empty/isolated working directory, isolated `CREWAI_STORAGE_DIR` and `LOCALAPPDATA`, restricted egress (Gemini API only when enabled).
-9. **Safe report & evidence access:** Enforce ownership and redaction/access policy before serving `FinalAnalyticalReport.evidence_records` (which may contain sensitive dataset values); preserve visual distinction between authoritative findings and `unverified_commentary`/`unverified_presentation`.
-10. **Persistence & transaction boundaries:** PostgreSQL + Alembic migrations (`docs/DATABASE_SCHEMA.md` proposal); persist bounded `state.model_dump(mode="json")` summaries/reports/traces atomically; consider externalizing large evidence payloads outside JSONB.
-11. **Retention & deletion:** Cascading deletion of stored CSVs, DB rows, evidence, reports, and temporary worker storage directories.
-12. **API error mapping:** Map `ProfilingError`, `AnalyticsError`, `SQLValidationError`, `LLMError`, `OrchestrationError`, and `FlowFailureInfo` onto stable `/api/v1` error envelopes with `request_id` (zero secrets, stack traces, or private paths).
-13. **Frontend chart rendering:** Render `validated_chart_specs` using `get_chart_data(chart_id)` with neutral authoritative labels clearly distinguished from unverified presentation text, and implement an explicit safe rendering/formatting policy whenever `ChartSpec.precision_sensitive is True` (`exact_int_string`/`decimal_string`).
-14. **Credential management:** Inject `LLM_API_KEY` and DB secrets strictly from environment/secret manager; never commit `.env` or persist credentials in DB/logs.
-15. **Sensitive-data logging restrictions:** Structured logging with `request_id`/`analysis_id` only; never log raw CSV rows, full prompts, API keys, `repr(llm)`, or raw provider exception bodies.
+### Summary of Approved Phase 4 Architectural Decisions *(See `docs/FULL_STACK_APPLICATION_DESIGN.md`)*
+1. **Separate API & worker dependency environments** connected by a lightweight, versioned interchange contract (preserving existing engine pins untouched).
+2. **Synchronous SQLAlchemy 2.x + Psycopg 3 + Alembic** with short-lived transactions executed safely off FastAPI's async event loop.
+3. **Preserved public AI-engine interfaces:** Workers call public `profile_csv()`, `AnalyticalSession.from_csv()`, `LLMConfig.from_mapping()`, and `run_multi_agent_investigation()` without expanding `datasense.profiling.__all__` or modifying `run_analytical_investigation()`.
+4. **Dual `TD-008` Linux container isolation (Status: Open):** Both untrusted CSV profiling (`--network=none`) and analytical execution run in ephemeral unprivileged Linux containers managed solely by a dedicated trusted supervisor (zero Docker socket in FastAPI or workers; mandatory Linux verification gates required before closing `TD-008`).
+5. **Preferred trusted outbound LLM gateway (Compatibility Unverified):** Real `LLM_API_KEY` stays outside untrusted workers; requires offline mock-gateway compatibility verification with pinned `crewai==1.15.45` + `google-genai==1.65.0` before live execution (no silent fallback to a key-exposing forward proxy).
+6. **PostgreSQL durable `jobs` queue (`FOR UPDATE SKIP LOCKED`):** Shared typed queue with post-lock `clock_timestamp()` leases (`30s` provisional, never resurrecting expired leases), heartbeats (`10s` provisional), monotonic `fencing_token`, serialized cancellation/publication/recovery, shared atomic per-user + global admission caps (starting in `4.4` for profiling and `4.6` for analysis, hardened/stress-tested in `4.7`), and default `max_attempts=1`. Redis is deferred.
+7. **Server-managed opaque cookie sessions:** `Argon2id` password hashing (library, cost parameters, password length bounds, and rate-limit thresholds provisional until Phase 4.3 review), 256-bit CSPRNG tokens (stored hashed), `HttpOnly`/`SameSite=Lax`/`Secure` cookies, browser-context-bound pre-auth CSRF (exact mechanism finalized in 4.3) + authenticated synchronizer `X-CSRF-Token` + `Origin` validation, strict owner-scoped persistence queries (`404` cross-user), `Cache-Control: no-store`, and dev-only gated registration.
+8. **Four distinct state dimensions, versioned report projection, & frontend integrity:** Separate dataset readiness, durable job status, engine stages, and semantic `ReportAnswerStatus`/`ReportAnswerCompleteness`; validate complete worker results before deterministic persistence transformation into `reports.report_json` (`datasense.report_projection.v1`) + `evidence`; preserve authoritative-vs-unverified UI segregation and safe exact-string rendering for `precision_sensitive=True` charts.
 
-### Suggested Phase 4 Subdivision (Proposed)
-- **4.1:** Docker Compose PostgreSQL + Alembic schema (`DATABASE_SCHEMA.md`) + private storage adapter + path-disjointness checks.
-- **4.2:** FastAPI dataset upload, profiling, listing, and deletion endpoints (`API_SPEC.md`) + ownership/auth boundary.
-- **4.3:** Isolated ephemeral analytical worker (`TD-008` OS limits + hard kill) calling `AnalyticalSession` + `run_multi_agent_investigation()` + analysis/report/trace persistence & API endpoints.
-- **4.4:** React + TypeScript vertical slice (upload, profile explorer, analysis workspace, segregated report/chart viewer, execution trace).
-- **4.5:** Asynchronous job queue/polling (Redis + worker) and Phase 4 integration/security verification.
+### Approved Phase 4 Nine-Milestone Plan *(See `docs/IMPLEMENTATION_PLAN.md` for Full Acceptance Criteria)*
+- **4.1 — Architecture and readiness:** `4.1A` Repository audit *(Accepted)*; `4.1B` Application architecture & documentation *(Current — Pending Review)*.
+- **4.2 — FastAPI foundations:** Lightweight `/api/v1` app factory, config, `X-Request-Id`, sanitized error envelopes, CORS, `/health` & `/ready`, isolated API dependency verification.
+- **4.3 — PostgreSQL and authentication:** Local PostgreSQL, sync SQLAlchemy 2.x + Psycopg 3 + Alembic migrations, Argon2id + opaque cookie sessions + pre-auth/authenticated CSRF + rate limits, ownership repositories, initial `jobs` schema & constraints.
+- **4.4 — Private dataset storage:** Bounded `<= 10 MiB` streaming uploads, UUID storage keys, storage quotas, **atomic per-user & global profiling admission limits** (with rejected-admission cleanup & real PostgreSQL race tests), safe deletion, and `profile_dataset` job submission (zero in-process untrusted profiling).
+- **4.5 — Isolated worker execution (`TD-008`):** Dedicated trusted supervisor, versioned IPC contracts, Linux container runtime & `527`-test Linux parity, isolated CSV profiling (`--network=none`), safe claiming + post-lock `clock_timestamp()` lease renewal + `fencing_token` + cancellation/hard-kill primitives + corroborated OOM/termination classification, `TD-008` verification suite, and offline preferred-gateway compatibility investigation.
+- **4.6 — Analytical application integration:** Analysis endpoints enforcing the **shared atomic admission policy** from `4.4`, isolated analytical worker (`AnalyticalSession.from_csv` + `run_multi_agent_investigation`), offline mocked-provider execution, versioned report persistence transformation (`datasense.report_projection.v1`) + evidence/chart/trace endpoints, and real PostgreSQL race tests.
+- **4.7 — Durable queue reliability:** Harden and stress-test **existing** admission, claiming, lease renewal/recovery, fencing/cancellation races, concurrency caps, bounded retries, and orphan cleanup across mixed profiling and analytical workloads on real PostgreSQL.
+- **4.8 — React and TypeScript frontend (`4.8.1`–`4.8.4`):** Auth/CSRF foundation, dataset dashboard/upload/profile, analysis submission/polling/cancellation, and segregated report/chart (`precision_sensitive` safe)/evidence/trace viewer.
+- **4.9 — Integration and security closure:** Full-stack E2E (mocked provider), Linux parity, real PostgreSQL, security regression, `TD-008` closure review, and Phase 5 handover.
 
 ---
 
@@ -456,19 +455,20 @@ DataSense AI Engine (DuckDB :memory: computation + 4-agent CrewAI Flow)
 
 | Document | Role | Status |
 |---|---|---|
-| `README.md` | Quick overview, MVP scope, current milestone status, lockfile/rollback guide | Updated for Phase 3 closure |
-| `docs/PROJECT_HANDOVER.md` | Self-contained technical handover for resuming in a new session | Created and accepted in Phase 3.7 (merge into `main` pending) |
-| `docs/PROJECT_SPEC.md` | Product requirements, non-functional requirements, explicit non-goals | Authoritative product spec |
-| `docs/ARCHITECTURE.md` | Full system architecture (Phases 1–3 implemented; Phase 4–6 proposed) | Updated for Phase 3 closure |
-| `docs/AGENT_DESIGN.md` | Four production agents, Flow responsibilities, non-production smoke/harness | Updated for Phase 3 closure |
-| `docs/ANALYTICAL_TOOL_DESIGN.md` | Phase 2.4 tool architecture, CrewAI `1.15.45` compatibility probes, tool contracts | Authoritative Phase 2.4 reference |
-| `docs/MULTI_AGENT_WORKFLOW_DESIGN.md` | Phase 3 contracts, state machine, budget policy, milestone criteria | Updated for Phase 3 closure |
-| `docs/IMPLEMENTATION_PLAN.md` | Authoritative 7-phase roadmap (`Phase 0` through `Phase 6`) | Updated for Phase 3 closure |
-| `docs/TESTING_AND_EVALUATION.md` | Offline test layers, Phase 1–3 coverage, live smoke caveat, Phase 5 benchmark | Updated for Phase 3 closure |
-| `docs/TECHNICAL_DEBT.md` | Active debt (`TD-001`–`TD-010`, `TD-006` resolved) & engine policy limits | Preserved & updated |
-| `docs/API_SPEC.md` | Proposed Phase 4 `/api/v1` HTTP endpoints & error envelope | **Proposed (Not Implemented)** |
-| `docs/DATABASE_SCHEMA.md` | Proposed Phase 4 PostgreSQL tables & ownership rules | **Proposed (Not Implemented)** |
-| `docs/AGENT_INSTRUCTIONS.md` | Coding-agent working protocol and engineering rules | Authoritative working protocol |
+| `README.md` | Quick overview, MVP scope, current milestone status, lockfile/rollback guide | Reconciled in Phase 4.1B |
+| `docs/PROJECT_HANDOVER.md` | Self-contained technical handover for resuming in a new session | Merged at `9477c44`; reconciled & factual corrections applied in Phase 4.1B |
+| `docs/FULL_STACK_APPLICATION_DESIGN.md` | Canonical Phase 4 application architecture, ADRs, `TD-008`, gateway, queue, auth, storage, frontend | **Proposed (Created in Phase 4.1B)** |
+| `docs/PROJECT_SPEC.md` | Product requirements, non-functional requirements, explicit non-goals | Authoritative product spec (status header added in 4.1B) |
+| `docs/ARCHITECTURE.md` | Full system architecture (Phases 1–3 implemented; Phase 4–6 proposed) | Reconciled in Phase 4.1B |
+| `docs/AGENT_DESIGN.md` | Four production agents, Flow responsibilities, non-production smoke/harness | Reconciled in Phase 4.1B |
+| `docs/ANALYTICAL_TOOL_DESIGN.md` | Phase 2.4 tool architecture, CrewAI `1.15.45` compatibility probes, tool contracts | Authoritative Phase 2.4 reference (status reconciled in 4.1B) |
+| `docs/MULTI_AGENT_WORKFLOW_DESIGN.md` | Phase 3 contracts, state machine, budget policy, milestone criteria | Reconciled in Phase 4.1B |
+| `docs/IMPLEMENTATION_PLAN.md` | Authoritative 7-phase roadmap (`Phase 0`..`Phase 6`, refined Phase `4.1`–`4.9`) | Updated in Phase 4.1B |
+| `docs/TESTING_AND_EVALUATION.md` | Offline test layers, Phase 1–3 baseline, Phase 4 verification gates, Phase 5 benchmark | Updated in Phase 4.1B |
+| `docs/TECHNICAL_DEBT.md` | Active debt (`TD-001`–`TD-010`, `TD-006` resolved, `TD-008` open) & engine policy limits | Updated in Phase 4.1B |
+| `docs/API_SPEC.md` | Proposed Phase 4 `/api/v1` HTTP endpoints, auth/CSRF, & error envelope | **Proposed (Updated in Phase 4.1B — Not Implemented)** |
+| `docs/DATABASE_SCHEMA.md` | Proposed Phase 4 PostgreSQL tables, durable queue, & canonical report schema | **Proposed (Updated in Phase 4.1B — Not Implemented)** |
+| `docs/AGENT_INSTRUCTIONS.md` | Coding-agent working protocol and engineering rules | Authoritative protocol (historical Phase 0/1 note clarified in 4.1B) |
 
 ---
 
